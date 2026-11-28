@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Crop tools: aspect presets, rotate, reset. -->
+<HorizontalScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cropBar"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_panel"
+    android:elevation="8dp"
+    android:padding="6dp"
+    android:scrollbars="none"
+    android:visibility="gone">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="4dp">
+
+        <LinearLayout
+            android:id="@+id/cropAspects"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_chip_group"
+            android:orientation="horizontal"
+            android:padding="3dp">
+
+            <TextView android:id="@+id/aspectFree" style="@style/Chip" android:text="Free" />
+            <TextView android:id="@+id/aspectOriginal" style="@style/Chip" android:text="Original" />
+            <TextView android:id="@+id/aspect1x1" style="@style/Chip" android:text="1:1" />
+            <TextView android:id="@+id/aspect4x3" style="@style/Chip" android:text="4:3" />
+            <TextView android:id="@+id/aspect16x9" style="@style/Chip" android:text="16:9" />
+            <TextView android:id="@+id/aspect3x4" style="@style/Chip" android:text="3:4" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="4dp"
+            android:background="@color/divider" />
+
+        <TextView android:id="@+id/cropRotate90" style="@style/CommandButton" android:drawableTop="@drawable/ic_rotate_90" android:text="Rotate 90°" />
+        <TextView android:id="@+id/cropReset" style="@style/CommandButton" android:drawableTop="@drawable/ic_reset_crop" android:text="Reset crop" />
+    </LinearLayout>
+</HorizontalScrollView>

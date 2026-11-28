@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Phone layout (redesign droid#30): top bar, tool dock at the bottom, sheets above the dock. -->
 <layout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -10,228 +11,145 @@
 
     <FrameLayout
         android:id="@+id/activity_main"
-        android:layout_width="fill_parent"
-        android:layout_height="fill_parent">
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/board">
 
-        <RelativeLayout
+        <com.xiaopo.flying.sticker.StickerView
+            android:id="@+id/sticker_view"
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="match_parent"
+            app:accentColor="@color/accent"
+            app:activeIcons="@={viewModel.activeIcons}"
+            app:bringToFrontCurrentSticker="true"
+            app:canvasMatrix="@{viewModel.canvasMatrix}"
+            app:constrained="@{viewModel.constrained}"
+            app:currentIcon="@{viewModel.currentIcon}"
+            app:currentMode="@{viewModel.currentMode}"
+            app:gestureDetector="@{viewModel.gestureListener}"
+            app:handlingSticker="@{viewModel.handlingSticker}"
+            app:icons="@{viewModel.icons}"
+            app:isCropActive="@{viewModel.isCropActive}"
+            app:isLocked="@{viewModel.isLocked}"
+            app:mustLockToPan="@{viewModel.mustLockToPan}"
+            app:onTouchListener="@{viewModel.onTouchListener}"
+            app:rotationEnabled="@{viewModel.rotationEnabled}"
+            app:showAuxiliaryLines="false"
+            app:showBorder="true"
+            app:showIcons="true"
+            app:stickers="@{viewModel.stickers}" />
 
+        <!-- Top bar -->
+        <LinearLayout
+            android:id="@+id/topBar"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/top_bar_height"
+            android:background="@drawable/bg_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
 
-            <com.xiaopo.flying.sticker.StickerView
-                android:id="@+id/sticker_view"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:layout_gravity="center"
-                android:layout_weight="1"
-                app:activeIcons="@={viewModel.activeIcons}"
-                app:borderColor="@color/sticker_border"
-                app:iconColor="@android:color/black"
-                app:bringToFrontCurrentSticker="true"
-                app:canvasMatrix="@{viewModel.canvasMatrix}"
-                app:constrained="@{viewModel.constrained}"
+            <TextView android:id="@+id/buttonBoards" style="@style/BarTextButton" android:paddingStart="10dp" android:paddingEnd="10dp" android:text="Boards" />
+            <ImageButton android:id="@+id/buttonActions" style="@style/IconButton" android:contentDescription="Actions" android:src="@drawable/ic_actions" />
+            <ImageButton android:id="@+id/buttonAddImage" style="@style/IconButton" android:contentDescription="Add image" android:src="@drawable/ic_add_image" />
 
-                app:currentIcon="@{viewModel.currentIcon}"
-                app:currentMode="@{viewModel.currentMode}"
-                app:gestureDetector="@{viewModel.gestureListener}"
-                app:handlingSticker="@{viewModel.handlingSticker}"
-                app:icons="@{viewModel.icons}"
-                app:isCropActive="@{viewModel.isCropActive}"
-                app:isLocked="@{viewModel.isLocked}"
-                app:mustLockToPan="@{viewModel.mustLockToPan}"
-                app:onTouchListener="@{viewModel.onTouchListener}"
-                app:rotationEnabled="@{viewModel.rotationEnabled}"
-                app:showAuxiliaryLines="false"
-                app:showBorder="true"
-                app:showIcons="true"
-                app:stickers="@{viewModel.stickers}">
+            <Space android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1" />
 
-                <View
-                    android:id="@+id/view"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="#303030"
-                    android:backgroundTint="#303030"
-                    android:foreground="#303030"
-                    android:foregroundTint="#303030" />
-            </com.xiaopo.flying.sticker.StickerView>
+            <ImageButton android:id="@+id/buttonUndo" style="@style/IconButton" android:contentDescription="Undo" android:src="@drawable/ic_undo" />
+            <ImageButton android:id="@+id/buttonRedo" style="@style/IconButton" android:contentDescription="Redo" android:src="@drawable/ic_redo" />
+            <ImageButton android:id="@+id/buttonHideUi" style="@style/IconButton" android:contentDescription="Hide interface" android:src="@drawable/ic_eye" />
+        </LinearLayout>
 
-            <HorizontalScrollView
-                android:id="@+id/toolbarHideShowUI"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_alignParentRight="true"
-                android:layout_alignParentBottom="false"
-                android:background="#00000000"
-                android:foreground="#00000000"
-                android:scrollbars="none"
-                android:visibility="visible">
+        <include layout="@layout/header_crop" />
 
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
-                    android:orientation="horizontal">
+        <!-- Contextual bars, above the dock -->
+        <include
+            layout="@layout/bar_selection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="92dp" />
 
-                    <ToggleButton
-                        android:id="@+id/buttonHideShowUI"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:checked="@={viewModel.isCropActive}"
-                        android:drawableTop="@drawable/ic_baseline_visibility_24"
-                        android:gravity="center"
-                        android:minWidth="1dp"
-                        android:textOff=""
-                        android:textOn=""
-                        android:textSize="0dp"
-                        android:visibility="visible"
-                        tools:visibility="visible" />
-                </LinearLayout>
-            </HorizontalScrollView>
+        <include
+            layout="@layout/bar_crop"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="20dp" />
 
-            <HorizontalScrollView
-                android:id="@+id/toolbarTop"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_alignParentTop="true"
-                android:background="#00000000"
-                android:foreground="#00000000"
-                android:scrollbars="none">
+        <!-- Sheets -->
+        <include
+            layout="@layout/panel_brushes"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="92dp" />
 
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="48dip"
-                    android:orientation="horizontal">
+        <include
+            layout="@layout/panel_color"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="92dp" />
 
-                    <ImageButton
-                        android:id="@+id/buttonNew"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_note_add_black_24dp" />
+        <include
+            layout="@layout/panel_actions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="60dp"
+            android:layout_marginEnd="12dp" />
 
-                    <ImageButton
-                        android:id="@+id/buttonOpen"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_folder_open_black_24dp" />
+        <!-- Tool dock -->
+        <LinearLayout
+            android:id="@+id/toolDock"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="20dp"
+            android:background="@drawable/bg_dock"
+            android:elevation="8dp"
+            android:orientation="horizontal"
+            android:padding="6dp">
 
-                    <ImageButton
-                        android:id="@+id/buttonSave"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_save_black_24dp" />
+            <ImageButton android:id="@+id/buttonToolArrange" style="@style/IconButton" android:layout_width="52dp" android:layout_height="48dp" android:layout_marginEnd="6dp" android:contentDescription="Arrange" android:src="@drawable/ic_arrange" />
+            <ImageButton android:id="@+id/buttonToolDraw" style="@style/IconButton" android:layout_width="52dp" android:layout_height="48dp" android:layout_marginEnd="6dp" android:contentDescription="Draw" android:src="@drawable/ic_draw" />
+            <ImageButton android:id="@+id/buttonToolErase" style="@style/IconButton" android:layout_width="52dp" android:layout_height="48dp" android:layout_marginEnd="6dp" android:contentDescription="Erase" android:src="@drawable/ic_erase" />
 
-                    <ImageButton
-                        android:id="@+id/buttonSaveAs"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_baseline_save_alt_24" />
+            <FrameLayout
+                android:id="@+id/buttonToolColor"
+                android:layout_width="52dp"
+                android:layout_height="48dp"
+                android:background="@drawable/bg_icon_button"
+                android:contentDescription="Colour">
 
-                    <ImageButton
-                        android:id="@+id/buttonCropAll"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_baseline_photo_size_select_large_24" />
-                </LinearLayout>
-            </HorizontalScrollView>
+                <xyz.ruin.droidref.ui.SwatchView
+                    android:id="@+id/toolColorSwatch"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+            </FrameLayout>
+        </LinearLayout>
 
-            <HorizontalScrollView
-                android:id="@+id/toolbarBottom"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_alignParentBottom="true"
-                android:background="#00000000"
-                android:foreground="#00000000"
-                android:scrollbars="none"
-                android:visibility="visible">
-
-                <LinearLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="match_parent"
-                    android:orientation="horizontal">
-
-                    <ImageButton
-                        android:id="@+id/buttonAdd"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_add_box_black_24dp" />
-
-                    <ImageButton
-                        android:id="@+id/buttonReset"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_refresh_black_24dp" />
-
-                    <ImageButton
-                        android:id="@+id/buttonDuplicate"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_baseline_content_copy_24" />
-
-                    <ToggleButton
-                        android:id="@+id/buttonLock"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:checked="@={viewModel.isLocked}"
-                        android:drawableTop="@drawable/ic_lock_outline_black_24dp"
-                        android:gravity="center"
-                        android:minWidth="1dp"
-                        android:textOff=""
-                        android:textOn=""
-                        android:textSize="0dp" />
-
-                    <ToggleButton
-                        android:id="@+id/buttonCrop"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:checked="@={viewModel.isCropActive}"
-                        android:drawableTop="@drawable/ic_crop_black_24dp"
-                        android:gravity="center"
-                        android:minWidth="1dp"
-                        android:textOff=""
-                        android:textOn=""
-                        android:textSize="0dp" />
-
-                    <ToggleButton
-                        android:id="@+id/buttonRotate"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        android:checked="@={viewModel.rotationEnabled}"
-                        android:drawableTop="@drawable/ic_rotate"
-                        android:gravity="center"
-                        android:minWidth="1dp"
-                        android:textOff=""
-                        android:textOn=""
-                        android:textSize="0dp" />
-
-                    <ImageButton
-                        android:id="@+id/buttonResetCrop"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_crop_rotate_black_24dp" />
-
-                    <ImageButton
-                        android:id="@+id/buttonResetZoom"
-                        android:layout_width="wrap_content"
-                        android:layout_height="match_parent"
-                        android:layout_weight="1"
-                        app:srcCompat="@drawable/ic_zoom_out_map_black_24dp" />
-
-                </LinearLayout>
-            </HorizontalScrollView>
-        </RelativeLayout>
+        <!-- Shown while the interface is hidden -->
+        <ImageButton
+            android:id="@+id/buttonShowUi"
+            style="@style/IconButton"
+            android:layout_gravity="top|end"
+            android:layout_margin="8dp"
+            android:background="@drawable/bg_pill"
+            android:contentDescription="Show interface"
+            android:src="@drawable/ic_eye_off"
+            android:visibility="gone" />
 
         <FrameLayout
             android:id="@+id/progressBarHolder"
@@ -240,6 +158,7 @@
             android:alpha="0.4"
             android:animateLayoutChanges="true"
             android:background="#000000"
+            android:clickable="true"
             android:visibility="gone">
 
             <ProgressBar

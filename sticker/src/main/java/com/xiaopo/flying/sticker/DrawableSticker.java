@@ -113,6 +113,18 @@ public class DrawableSticker extends Sticker {
         canvas.restore();
     }
 
+    /**
+     * Draws the whole image, ignoring the crop (for crop mode, where the overlay dims the part
+     * outside the crop).
+     */
+    public void drawUncropped(@NonNull Canvas canvas) {
+        canvas.save();
+        canvas.concat(getFinalMatrix());
+        drawable.setBounds(realBounds);
+        drawable.draw(canvas);
+        canvas.restore();
+    }
+
     @NonNull
     @Override
     public DrawableSticker setAlpha(@IntRange(from = 0, to = 255) int alpha) {

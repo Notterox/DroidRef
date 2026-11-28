@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Contextual bar for the selected image. Scrolls sideways when the screen is narrow. -->
+<HorizontalScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/selectionBar"
+    android:layout_width="wrap_content"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_panel"
+    android:elevation="8dp"
+    android:padding="6dp"
+    android:scrollbars="none"
+    android:visibility="gone">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView android:id="@+id/selFlipH" style="@style/CommandButton" android:drawableTop="@drawable/ic_flip_h" android:text="Flip H" />
+        <TextView android:id="@+id/selFlipV" style="@style/CommandButton" android:drawableTop="@drawable/ic_flip_v" android:text="Flip V" />
+        <TextView android:id="@+id/selCrop" style="@style/CommandButton" android:drawableTop="@drawable/ic_crop" android:text="Crop" />
+        <TextView android:id="@+id/selStraighten" style="@style/CommandButton" android:drawableTop="@drawable/ic_straighten" android:text="Straighten" />
+        <TextView android:id="@+id/selResetSize" style="@style/CommandButton" android:drawableTop="@drawable/ic_reset_size" android:text="Reset size" />
+        <TextView android:id="@+id/selDuplicate" style="@style/CommandButton" android:drawableTop="@drawable/ic_duplicate" android:text="Duplicate" />
+        <TextView android:id="@+id/selDrawOn" style="@style/CommandButton" android:drawableTop="@drawable/ic_draw_on_it" android:text="Draw on it" />
+
+        <View
+            android:layout_width="1dp"
+            android:layout_height="34dp"
+            android:layout_marginStart="4dp"
+            android:layout_marginEnd="4dp"
+            android:background="@color/divider" />
+
+        <TextView android:id="@+id/selDelete" style="@style/CommandButton" android:drawableTop="@drawable/ic_delete"
+            android:drawableTint="@color/danger" android:text="Delete" android:textColor="@color/danger" />
+    </LinearLayout>
+</HorizontalScrollView>

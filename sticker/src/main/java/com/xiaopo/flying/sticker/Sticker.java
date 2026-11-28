@@ -46,6 +46,9 @@ public abstract class Sticker {
 
     private boolean visible = true;
 
+    /** Ink drawn on this image, in its own (image) coordinates, so it moves, flips and crops with it. */
+    public final java.util.List<com.xiaopo.flying.sticker.ink.Stroke> ink = new java.util.ArrayList<>();
+
     public Sticker() {}
 
     public Sticker(Sticker other) {
@@ -55,6 +58,7 @@ public abstract class Sticker {
         this.croppedBounds = new RectF(other.croppedBounds);
         this.isFlippedHorizontally = other.isFlippedHorizontally;
         this.isFlippedVertically = other.isFlippedVertically;
+        for (com.xiaopo.flying.sticker.ink.Stroke s : other.ink) this.ink.add(s.copy());
 
         this.recalcFinalMatrix();
     }

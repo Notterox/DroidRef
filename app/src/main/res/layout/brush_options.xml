@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Options shared by the brush popover (tablet) and sheet (phone). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="16dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="16dp"
+    android:paddingBottom="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView style="@style/PanelLabel" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Draw on" />
+
+        <LinearLayout
+            android:layout_width="230dp"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_chip_group"
+            android:orientation="horizontal"
+            android:padding="2dp">
+
+            <TextView android:id="@+id/segDrawOnBoard" style="@style/Chip" android:layout_width="0dp" android:layout_weight="1" android:text="Board" />
+            <TextView android:id="@+id/segDrawOnImage" style="@style/Chip" android:layout_width="0dp" android:layout_weight="1" android:text="Selected image" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView style="@style/PanelLabel" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Streamline" />
+
+        <xyz.ruin.droidref.ui.BarSlider
+            android:id="@+id/sliderStreamline"
+            android:layout_width="230dp"
+            android:layout_height="36dp"
+            android:orientation="horizontal" />
+    </LinearLayout>
+
+    <androidx.appcompat.widget.SwitchCompat
+        android:id="@+id/switchFingersDraw"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:text="Fingers draw (off: fingers only pan and zoom)"
+        android:textColor="@color/text_tertiary"
+        android:textSize="13sp" />
+</LinearLayout>

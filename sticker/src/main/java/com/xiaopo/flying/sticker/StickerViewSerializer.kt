@@ -9,6 +9,8 @@ import org.msgpack.core.MessagePacker
 import org.msgpack.core.MessageUnpacker
 import java.io.*
 import java.security.MessageDigest
+import com.xiaopo.flying.sticker.ink.Brush
+import com.xiaopo.flying.sticker.ink.Stroke
 
 fun MessagePacker.packMatrix(matrix: Matrix) {
     val temp = FloatArray(9)
@@ -54,20 +56,70 @@ fun MessageUnpacker.unpackRectF(): RectF {
     return RectF(left, top, right, bottom)
 }
 
+/** Strokes: brush, colour, size, opacity, then x/y/pressure as big-endian floats. */
+fun MessagePacker.packStrokes(strokes: List<Stroke>) {
+    this.packArrayHeader(strokes.size)
+    strokes.forEach { s ->
+        this.packInt(s.brush.ordinal)
+        this.packInt(s.color)
+        this.packFloat(s.size)
+        this.packFloat(s.opacity)
+        val buf = java.nio.ByteBuffer.allocate(s.points.size * 4)
+        s.points.forEach { buf.putFloat(it) }
+        this.packBinaryHeader(buf.capacity())
+        this.addPayload(buf.array())
+    }
+}
+
+fun MessageUnpacker.unpackStrokes(): List<Stroke> = (0 until this.unpackArrayHeader()).map {
+    val brush = Brush.byId(this.unpackInt())
+    val color = this.unpackInt()
+    val size = this.unpackFloat()
+    val opacity = this.unpackFloat()
+    val bytes = this.readPayload(this.unpackBinaryHeader())
+    val buf = java.nio.ByteBuffer.wrap(bytes)
+    Stroke(FloatArray(bytes.size / 4) { buf.float }, color, size, opacity, brush)
+}
+
 class StickerViewSerializer {
+    /**
+     * One placement of an image.
+     *
+     * @param z stacking position on the board (0 = bottom); since version 2
+     * @param ink strokes drawn on this placement, in image coordinates; since version 2
+     */
     data class Entry(
         val bounds: Rect,
         val matrix: Matrix,
         val cropBounds: RectF,
         val flipHorizontal: Boolean,
-        val flipVertical: Boolean
+        val flipVertical: Boolean,
+        val z: Int = 0,
+        val ink: List<Stroke> = emptyList()
     )
 
     data class StickerMetadata(val bitmap: ByteArray, val instances: MutableList<Entry>)
-    data class Board(val version: Int, val date: Long, val canvasMatrix: Matrix, val stickers: Map<String, StickerMetadata>)
+
+    /**
+     * @param boardInk strokes on the board itself, in world coordinates; since version 2
+     * @param name the board's name; since version 2
+     */
+    data class Board(
+        val version: Int,
+        val date: Long,
+        val canvasMatrix: Matrix,
+        val stickers: Map<String, StickerMetadata>,
+        val boardInk: List<Stroke> = emptyList(),
+        val name: String? = null
+    )
 
     /** A board read from a file, with its images decoded, ready for [applyBoard]. */
-    class LoadedBoard(val canvasMatrix: Matrix, val stickers: List<DrawableSticker>)
+    class LoadedBoard(
+        val canvasMatrix: Matrix,
+        val stickers: List<DrawableSticker>,
+        val boardInk: List<Stroke> = emptyList(),
+        val name: String? = null
+    )
 
     /**
      * Captures the board's current state. Call on the main thread; the result can then be
@@ -76,21 +128,26 @@ class StickerViewSerializer {
     fun snapshot(viewModel: StickerViewModel): Board {
         val dedup: MutableMap<String, StickerMetadata> = LinkedHashMap()
 
-        viewModel.stickers.value!!.forEach {
+        viewModel.stickers.value!!.forEachIndexed { z, it ->
             val drawableSticker = it as DrawableSticker
             val entry = Entry(
                 Rect(drawableSticker.getRealBounds()),
                 Matrix(drawableSticker.matrix),
                 RectF(drawableSticker.croppedBounds),
                 drawableSticker.isFlippedHorizontally,
-                drawableSticker.isFlippedVertically
+                drawableSticker.isFlippedVertically,
+                z,
+                it.ink.toList() // strokes never change once drawn, so sharing them is safe
             )
             dedup.getOrPut(
                 it.sha256!!,
                 { StickerMetadata(drawableSticker.bitmapCache, mutableListOf()) }).instances.add(entry)
         }
 
-        return Board(SERIAL_VERSION, System.currentTimeMillis(), Matrix(viewModel.canvasMatrix.value!!.getMatrix()), dedup)
+        return Board(
+            SERIAL_VERSION, System.currentTimeMillis(), Matrix(viewModel.canvasMatrix.value!!.getMatrix()), dedup,
+            viewModel.boardInk.toList(), viewModel.boardName
+        )
     }
 
     /**
@@ -111,16 +168,19 @@ class StickerViewSerializer {
                 sticker.setMatrix(entry.matrix)
                 sticker.isFlippedHorizontally = entry.flipHorizontal
                 sticker.isFlippedVertically = entry.flipVertical
-                sticker
+                sticker.ink.addAll(entry.ink)
+                entry.z to sticker
             }
-        }
-        return LoadedBoard(board.canvasMatrix, stickers)
+        }.sortedBy { it.first }.map { it.second }
+        return LoadedBoard(board.canvasMatrix, stickers, board.boardInk, board.name)
     }
 
     /** Replaces the board's contents with [loaded]. Call on the main thread. */
     fun applyBoard(viewModel: StickerViewModel, loaded: LoadedBoard) {
         viewModel.removeAllStickers()
         viewModel.stickers.value!!.addAll(loaded.stickers)
+        viewModel.onBoardReplaced(loaded.boardInk)
+        viewModel.boardName = loaded.name
 
         viewModel.canvasMatrix.value!!.setMatrix(loaded.canvasMatrix)
         viewModel.canvasMatrix.value!!.notifyChange()
@@ -151,8 +211,12 @@ class StickerViewSerializer {
                         p.packRectF(it.cropBounds)
                         p.packBoolean(it.flipHorizontal)
                         p.packBoolean(it.flipVertical)
+                        p.packInt(it.z)
+                        p.packStrokes(it.ink)
                     }
                 }
+                p.packStrokes(board.boardInk)
+                if (board.name == null) p.packNil() else p.packString(board.name)
             }
     }
 
@@ -170,6 +234,8 @@ class StickerViewSerializer {
                 val stickerCount = u.unpackArrayHeader()
                 // Keep file order: it's the stacking order the board was saved with.
                 val stickers: LinkedHashMap<String, StickerMetadata> = LinkedHashMap()
+                var order = 0
+                if (version > SERIAL_VERSION) throw IOException("Board was saved by a newer version of DroidRef")
                 (0 until stickerCount).forEach{
                     val sha = u.unpackString()
                     val bitmapSize = u.unpackBinaryHeader()
@@ -182,16 +248,28 @@ class StickerViewSerializer {
                         val cropBounds = u.unpackRectF()
                         val flipHorizontal = u.unpackBoolean()
                         val flipVertical = u.unpackBoolean()
-                        Entry(bounds, matrix, cropBounds, flipHorizontal, flipVertical)
+                        if (version >= 2) {
+                            Entry(bounds, matrix, cropBounds, flipHorizontal, flipVertical, u.unpackInt(), u.unpackStrokes())
+                        } else {
+                            // Version 1 kept no stacking order beyond file order.
+                            Entry(bounds, matrix, cropBounds, flipHorizontal, flipVertical, order++)
+                        }
                     }
                     stickers[sha] = StickerMetadata(bitmap, instances)
                 }
-                Board(version, date, canvasMatrix, stickers)
+                if (version >= 2) {
+                    val boardInk = u.unpackStrokes()
+                    val name = if (u.tryUnpackNil()) null else u.unpackString()
+                    Board(version, date, canvasMatrix, stickers, boardInk, name)
+                } else {
+                    Board(version, date, canvasMatrix, stickers)
+                }
             }
     }
 
     companion object {
-        const val SERIAL_VERSION = 1
+        /** 1: images only. 2: adds stacking order, ink and the board name. */
+        const val SERIAL_VERSION = 2
 
         fun drawableToBitmap(drawable: Drawable): Bitmap {
             if (drawable is BitmapDrawable) {

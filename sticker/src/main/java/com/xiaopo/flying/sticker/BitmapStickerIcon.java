@@ -21,7 +21,7 @@ public class BitmapStickerIcon extends DrawableSticker implements StickerIconEve
     public static final float DEFAULT_ICON_RADIUS = 35f;
     public static final float DEFAULT_ICON_EXTRA_RADIUS = 10f;
 
-    @IntDef({LEFT_TOP, RIGHT_TOP, LEFT_BOTTOM, RIGHT_BOTTOM})
+    @IntDef({LEFT_TOP, RIGHT_TOP, LEFT_BOTTOM, RIGHT_BOTTOM, TOP_ROTATE, TOP_EDGE, BOTTOM_EDGE, LEFT_EDGE, RIGHT_EDGE})
     @Retention(RetentionPolicy.SOURCE)
     public @interface Gravity {
 
@@ -31,6 +31,13 @@ public class BitmapStickerIcon extends DrawableSticker implements StickerIconEve
     public static final int RIGHT_TOP = 1;
     public static final int LEFT_BOTTOM = 2;
     public static final int RIGHT_BOTTOM = 3;
+    /** The rotate handle, above the middle of the top edge. */
+    public static final int TOP_ROTATE = 4;
+    /** Crop handles at the middle of each edge. */
+    public static final int TOP_EDGE = 5;
+    public static final int BOTTOM_EDGE = 6;
+    public static final int LEFT_EDGE = 7;
+    public static final int RIGHT_EDGE = 8;
 
     private float iconRadius = DEFAULT_ICON_RADIUS;
     private float iconExtraRadius = DEFAULT_ICON_EXTRA_RADIUS;

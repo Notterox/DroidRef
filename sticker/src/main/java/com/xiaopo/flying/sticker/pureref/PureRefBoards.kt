@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import com.xiaopo.flying.sticker.DrawableSticker
 import com.xiaopo.flying.sticker.ImageCodec
+import com.xiaopo.flying.sticker.StickerFit
 import com.xiaopo.flying.sticker.StickerViewModel
 import com.xiaopo.flying.sticker.StickerViewSerializer
 import java.io.ByteArrayOutputStream
@@ -42,7 +43,7 @@ object PureRefBoards {
         else PurLegacy.read(bytes) { data -> ImageCodec.readSize(data)?.let { it.width to it.height } }
 
         val stickers = scene.images.mapNotNull { toSticker(it, resources) }
-        return Import(StickerViewSerializer.LoadedBoard(fitToView(stickers, viewWidth, viewHeight), stickers), scene)
+        return Import(StickerViewSerializer.LoadedBoard(StickerFit.matrixFor(stickers, viewWidth, viewHeight), stickers), scene)
     }
 
     private fun read2(bytes: ByteArray, version: String, cacheDir: File): PurScene {
@@ -100,26 +101,6 @@ object PureRefBoards {
         // DroidRef's corner handles and crop edges the right way round.
         sticker.isFlippedHorizontally = t.determinant < 0
         return sticker
-    }
-
-    /** A canvas matrix showing all of [stickers], centered, within 90% of the view. */
-    private fun fitToView(stickers: List<DrawableSticker>, viewWidth: Int, viewHeight: Int): Matrix {
-        if (stickers.isEmpty() || viewWidth <= 0 || viewHeight <= 0) return Matrix()
-        val corners = stickers.flatMap { s ->
-            val c = s.croppedBounds
-            val pts = floatArrayOf(c.left, c.top, c.right, c.top, c.right, c.bottom, c.left, c.bottom)
-            s.matrix.mapPoints(pts)
-            pts.toList().chunked(2)
-        }
-        val bounds = RectF(
-            corners.minOf { it[0] }, corners.minOf { it[1] }, corners.maxOf { it[0] }, corners.maxOf { it[1] }
-        )
-        val scale = 0.9f * min(viewWidth / max(bounds.width(), 1f), viewHeight / max(bounds.height(), 1f))
-        return Matrix().apply {
-            setTranslate(-bounds.centerX(), -bounds.centerY())
-            postScale(scale, scale)
-            postTranslate(viewWidth / 2f, viewHeight / 2f)
-        }
     }
 
     // ---- Export -------------------------------------------------------------------------------

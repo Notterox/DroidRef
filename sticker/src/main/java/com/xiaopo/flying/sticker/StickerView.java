@@ -3,6 +3,7 @@ package com.xiaopo.flying.sticker;
 import android.content.Context;
 import android.content.res.TypedArray;
 import android.graphics.*;
+import android.graphics.drawable.ColorDrawable;
 import android.util.AttributeSet;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
@@ -17,8 +18,7 @@ import androidx.databinding.ObservableArrayList;
 import androidx.databinding.ObservableField;
 
 import com.xiaopo.flying.sticker.iconEvents.CropIconEvent;
-import com.xiaopo.flying.sticker.iconEvents.DeleteIconEvent;
-import com.xiaopo.flying.sticker.iconEvents.FlipHorizontallyEvent;
+import com.xiaopo.flying.sticker.iconEvents.RotateIconEvent;
 import com.xiaopo.flying.sticker.iconEvents.ZoomIconEvent;
 
 import org.jetbrains.annotations.NotNull;
@@ -57,6 +57,8 @@ public class StickerView extends FrameLayout {
     private List<Sticker> stickers = new ArrayList<>();
     private final List<BitmapStickerIcon> icons = new ArrayList<>(4);
     private final List<BitmapStickerIcon> cropIcons = new ArrayList<>(4);
+    /** The selection handles this view was built with; binding can replace [icons] but not these. */
+    private final List<BitmapStickerIcon> defaultIcons = new ArrayList<>(5);
     private ObservableField<List<BitmapStickerIcon>> activeIcons = new ObservableField<>(new ArrayList<>(4));
 
     private final Paint borderPaint = new Paint();
@@ -89,6 +91,33 @@ public class StickerView extends FrameLayout {
 
     @StickerViewModel.ActionMode
     private int currentMode;
+
+    // Look of the board and of the selection (see the DroidRef redesign).
+    private final float dp;
+    private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint outlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint handleFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint handleStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cropDimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cropLinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cropGuidePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint cropBracketPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint pillTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float[] screenPoints = new float[8];
+    private final Path scratchPath = new Path();
+    private boolean showReadout = true;
+    private boolean showHandles = true;
+    @Nullable private StickerDecorator decorator;
+
+    /** Lets the app draw extra layers (ink) together with the stickers. */
+    public interface StickerDecorator {
+        /** Called right after a sticker is drawn, with the canvas untransformed. */
+        void afterSticker(@NonNull Canvas canvas, @NonNull Sticker sticker);
+
+        /** Called after all stickers, before the selection is drawn. */
+        void afterStickers(@NonNull Canvas canvas);
+    }
 
     private BitmapStickerIcon currentIcon;
 
@@ -133,43 +162,78 @@ public class StickerView extends FrameLayout {
         }
 
         updateIcons();
+
+        dp = getResources().getDisplayMetrics().density;
+        setWillNotDraw(false);
+        dotPaint.setColor(0x12FFFFFF);
+        dotPaint.setStrokeCap(Paint.Cap.ROUND);
+        dotPaint.setStrokeWidth(2 * dp);
+        outlinePaint.setStyle(Paint.Style.STROKE);
+        outlinePaint.setStrokeWidth(1.5f * dp);
+        outlinePaint.setColor(accentColor);
+        handleFillPaint.setColor(Color.WHITE);
+        handleStrokePaint.setStyle(Paint.Style.STROKE);
+        handleStrokePaint.setStrokeWidth(2 * dp);
+        handleStrokePaint.setColor(accentColor);
+        cropDimPaint.setColor(0x94000000);
+        cropLinePaint.setStyle(Paint.Style.STROKE);
+        cropLinePaint.setStrokeWidth(1 * dp);
+        cropLinePaint.setColor(0xD9FFFFFF);
+        cropGuidePaint.setStyle(Paint.Style.STROKE);
+        cropGuidePaint.setStrokeWidth(1 * dp);
+        cropGuidePaint.setColor(0x59FFFFFF);
+        cropBracketPaint.setStyle(Paint.Style.STROKE);
+        cropBracketPaint.setStrokeWidth(4 * dp);
+        cropBracketPaint.setStrokeCap(Paint.Cap.SQUARE);
+        cropBracketPaint.setColor(Color.WHITE);
+        pillPaint.setColor(0xE0121214);
+        pillTextPaint.setColor(0xFFC9C9CE);
+        pillTextPaint.setTextSize(12 * dp);
+        pillTextPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        pillTextPaint.setFontFeatureSettings("tnum");
+    }
+
+    public void setDecorator(@Nullable StickerDecorator decorator) {
+        this.decorator = decorator;
+        invalidate();
+    }
+
+    /** Off while drawing: the selection keeps its outline but loses its handles and readout. */
+    public void setShowHandles(boolean show) {
+        showHandles = show;
+        invalidate();
+    }
+
+    public void setShowReadout(boolean show) {
+        showReadout = show;
+        invalidate();
     }
 
     public void configDefaultIcons() {
-        BitmapStickerIcon deleteIcon = new BitmapStickerIcon(
-                getContext(), R.drawable.ic_close, BitmapStickerIcon.LEFT_TOP);
-        deleteIcon.setIconEvent(new DeleteIconEvent());
-
-        BitmapStickerIcon zoomIcon = new BitmapStickerIcon(
-                getContext(), R.drawable.ic_scale, BitmapStickerIcon.RIGHT_BOTTOM);
-        zoomIcon.setIconEvent(new ZoomIconEvent());
-
-        BitmapStickerIcon flipIcon = new BitmapStickerIcon(
-                getContext(), R.drawable.ic_flip, BitmapStickerIcon.RIGHT_TOP);
-        flipIcon.setIconEvent(new FlipHorizontallyEvent());
-
+        // Selection: every corner scales; the handle above the image rotates it.
         icons.clear();
-        icons.add(deleteIcon);
-        icons.add(zoomIcon);
-        icons.add(flipIcon);
+        for (int corner : new int[]{BitmapStickerIcon.LEFT_TOP, BitmapStickerIcon.RIGHT_TOP,
+                BitmapStickerIcon.LEFT_BOTTOM, BitmapStickerIcon.RIGHT_BOTTOM}) {
+            BitmapStickerIcon handle = new BitmapStickerIcon(new ColorDrawable(Color.TRANSPARENT), corner);
+            handle.setIconEvent(new ZoomIconEvent());
+            icons.add(handle);
+        }
+        BitmapStickerIcon rotate = new BitmapStickerIcon(new ColorDrawable(Color.TRANSPARENT), BitmapStickerIcon.TOP_ROTATE);
+        rotate.setIconEvent(new RotateIconEvent());
+        icons.add(rotate);
+        defaultIcons.clear();
+        defaultIcons.addAll(icons);
 
-        BitmapStickerIcon cropLeftTop = new BitmapStickerIcon(getContext(), R.drawable.scale_1, BitmapStickerIcon.LEFT_TOP);
-        cropLeftTop.setIconEvent(new CropIconEvent(BitmapStickerIcon.LEFT_TOP));
-
-        BitmapStickerIcon cropRightTop = new BitmapStickerIcon(getContext(), R.drawable.scale_2, BitmapStickerIcon.RIGHT_TOP);
-        cropRightTop.setIconEvent(new CropIconEvent(BitmapStickerIcon.RIGHT_TOP));
-
-        BitmapStickerIcon cropLeftBottom = new BitmapStickerIcon(getContext(), R.drawable.scale_2, BitmapStickerIcon.LEFT_BOTTOM);
-        cropLeftBottom.setIconEvent(new CropIconEvent(BitmapStickerIcon.LEFT_BOTTOM));
-
-        BitmapStickerIcon cropRightBottom = new BitmapStickerIcon(getContext(), R.drawable.scale_1, BitmapStickerIcon.RIGHT_BOTTOM);
-        cropRightBottom.setIconEvent(new CropIconEvent(BitmapStickerIcon.RIGHT_BOTTOM));
-
+        // Crop: corners and edge midpoints move the crop rectangle.
         cropIcons.clear();
-        cropIcons.add(cropLeftTop);
-        cropIcons.add(cropRightTop);
-        cropIcons.add(cropLeftBottom);
-        cropIcons.add(cropRightBottom);
+        for (int gravity : new int[]{BitmapStickerIcon.LEFT_TOP, BitmapStickerIcon.RIGHT_TOP,
+                BitmapStickerIcon.LEFT_BOTTOM, BitmapStickerIcon.RIGHT_BOTTOM,
+                BitmapStickerIcon.TOP_EDGE, BitmapStickerIcon.BOTTOM_EDGE,
+                BitmapStickerIcon.LEFT_EDGE, BitmapStickerIcon.RIGHT_EDGE}) {
+            BitmapStickerIcon handle = new BitmapStickerIcon(new ColorDrawable(Color.TRANSPARENT), gravity);
+            handle.setIconEvent(new CropIconEvent(gravity));
+            cropIcons.add(handle);
+        }
     }
 
     @Override
@@ -185,92 +249,236 @@ public class StickerView extends FrameLayout {
 
     @Override
     protected void dispatchDraw(Canvas canvas) {
+        drawDotGrid(canvas);
         super.dispatchDraw(canvas);
         drawStickers(canvas);
     }
 
-    private void drawBorder(Canvas canvas, float[] bitmapPoints, int color, int width) {
-        float x1 = bitmapPoints[0];
-        float y1 = bitmapPoints[1];
-        float x2 = bitmapPoints[2];
-        float y2 = bitmapPoints[3];
-        float x3 = bitmapPoints[4];
-        float y3 = bitmapPoints[5];
-        float x4 = bitmapPoints[6];
-        float y4 = bitmapPoints[7];
-
-        canvas.save();
-        canvas.concat(canvasMatrix.getMatrix());
-        if (showBorder) {
-            canvas.drawLine(x1, y1, x2, y2, borderPaint);
-            canvas.drawLine(x1, y1, x3, y3, borderPaint);
-            canvas.drawLine(x2, y2, x4, y4, borderPaint);
-            canvas.drawLine(x4, y4, x3, y3, borderPaint);
+    /** Dots on a 24dp grid that pans and zooms with the board. */
+    private void drawDotGrid(Canvas canvas) {
+        float[] v = new float[9];
+        canvasMatrix.getMatrix().getValues(v);
+        float scale = Math.abs(v[Matrix.MSCALE_X]);
+        if (scale <= 0) return;
+        float step = 24 * dp * scale;
+        while (step < 14 * dp) step *= 2; // zoomed out: thin the grid rather than flood it
+        while (step > 96 * dp) step /= 2;
+        float startX = mod(v[Matrix.MTRANS_X], step);
+        float startY = mod(v[Matrix.MTRANS_Y], step);
+        int cols = (int) (getWidth() / step) + 2;
+        int rows = (int) (getHeight() / step) + 2;
+        float[] pts = new float[cols * 2];
+        for (int r = 0; r < rows; r++) {
+            float y = startY + r * step;
+            for (int c = 0; c < cols; c++) {
+                pts[c * 2] = startX + c * step;
+                pts[c * 2 + 1] = y;
+            }
+            canvas.drawPoints(pts, dotPaint);
         }
+    }
 
-        float rotation = StickerMath.calculateRotation(x4, y4, x3, y3);
-        float roundedRotation = roundOff(rotation);
-
-        canvas.restore();
+    private static float mod(float a, float b) {
+        float m = a % b;
+        return m < 0 ? m + b : m;
     }
 
     protected void drawStickers(Canvas canvas) {
+        boolean cropping = isCropActive && handlingSticker != null && !isLocked;
         for (int i = 0; i < stickers.size(); i++) {
             Sticker sticker = stickers.get(i);
-            if (sticker != null) {
-                if (sticker.isVisible()) {
-                    sticker.draw(canvas);
-//                    if (isCropActive && handlingSticker != sticker) {
-//                        getStickerPoints(sticker, bitmapPoints);
-//                        drawBorder(canvas, bitmapPoints, R.color.enabled, 4);
-//                    }
-                }
+            if (sticker == null || !sticker.isVisible()) continue;
+            if (cropping && sticker == handlingSticker && sticker instanceof DrawableSticker) {
+                // Show what's outside the crop too, so it can be brought back in; the overlay dims it.
+                ((DrawableSticker) sticker).drawUncropped(canvas);
+            } else {
+                sticker.draw(canvas);
             }
+            if (decorator != null) decorator.afterSticker(canvas, sticker);
+        }
+        if (decorator != null) decorator.afterStickers(canvas);
+
+        if (handlingSticker == null || isLocked || !handlingSticker.isVisible() || !(showBorder || showIcons)) {
+            return;
         }
 
-        if (handlingSticker != null && !isLocked && (showBorder || showIcons)) {
-            getStickerPoints(handlingSticker, bitmapPoints);
-            if (handlingSticker != null && handlingSticker.isVisible()) {
-                drawBorder(canvas, bitmapPoints, dashColor, 1);
-            }
+        // Corners of the visible (cropped) part, in world and in screen coordinates.
+        getStickerPointsCropped(handlingSticker, bitmapPoints);
+        System.arraycopy(bitmapPoints, 0, screenPoints, 0, 8);
+        canvasMatrix.getMatrix().mapPoints(screenPoints);
 
-            //draw icons
-            if (showIcons) {
-                getStickerPointsCropped(handlingSticker, bitmapPoints);
-                float x1 = bitmapPoints[0];
-                float y1 = bitmapPoints[1];
-                float x2 = bitmapPoints[2];
-                float y2 = bitmapPoints[3];
-                float x3 = bitmapPoints[4];
-                float y3 = bitmapPoints[5];
-                float x4 = bitmapPoints[6];
-                float y4 = bitmapPoints[7];
+        if (cropping) {
+            drawCropOverlay(canvas);
+        } else {
+            drawSelection(canvas);
+        }
 
-                float rotation = StickerMath.calculateRotation(x4, y4, x3, y3);
-
-                for (int i = 0; i < activeIcons.get().size(); i++) {
-                    BitmapStickerIcon icon = activeIcons.get().get(i);
-                    switch (icon.getPosition()) {
-                        case BitmapStickerIcon.LEFT_TOP:
-                            configIconMatrix(icon, x1, y1, rotation);
-                            break;
-
-                        case BitmapStickerIcon.RIGHT_TOP:
-                            configIconMatrix(icon, x2, y2, rotation);
-                            break;
-
-                        case BitmapStickerIcon.LEFT_BOTTOM:
-                            configIconMatrix(icon, x3, y3, rotation);
-                            break;
-
-                        case BitmapStickerIcon.RIGHT_BOTTOM:
-                            configIconMatrix(icon, x4, y4, rotation);
-                            break;
-                    }
-                    icon.draw(canvas, iconPaint);
-                }
+        if (showIcons) {
+            float rotation = StickerMath.calculateRotation(bitmapPoints[6], bitmapPoints[7], bitmapPoints[4], bitmapPoints[5]);
+            for (BitmapStickerIcon icon : activeIcons.get()) {
+                float[] at = iconPosition(icon.getPosition());
+                if (at != null) configIconMatrix(icon, at[0], at[1], rotation);
             }
         }
+    }
+
+    /** Where a handle sits, in world coordinates; null if it has no place. */
+    @Nullable
+    private float[] iconPosition(int position) {
+        float[] p = bitmapPoints; // left-top, right-top, left-bottom, right-bottom
+        switch (position) {
+            case BitmapStickerIcon.LEFT_TOP: return new float[]{p[0], p[1]};
+            case BitmapStickerIcon.RIGHT_TOP: return new float[]{p[2], p[3]};
+            case BitmapStickerIcon.LEFT_BOTTOM: return new float[]{p[4], p[5]};
+            case BitmapStickerIcon.RIGHT_BOTTOM: return new float[]{p[6], p[7]};
+            case BitmapStickerIcon.TOP_EDGE: return new float[]{(p[0] + p[2]) / 2, (p[1] + p[3]) / 2};
+            case BitmapStickerIcon.BOTTOM_EDGE: return new float[]{(p[4] + p[6]) / 2, (p[5] + p[7]) / 2};
+            case BitmapStickerIcon.LEFT_EDGE: return new float[]{(p[0] + p[4]) / 2, (p[1] + p[5]) / 2};
+            case BitmapStickerIcon.RIGHT_EDGE: return new float[]{(p[2] + p[6]) / 2, (p[3] + p[7]) / 2};
+            case BitmapStickerIcon.TOP_ROTATE: {
+                float[] s = rotateHandleScreen();
+                Matrix inv = new Matrix();
+                canvasMatrix.invert(inv);
+                inv.mapPoints(s);
+                return s;
+            }
+            default: return null;
+        }
+    }
+
+    /** The rotate handle: 36dp out from the middle of the top edge, away from the center. */
+    private float[] rotateHandleScreen() {
+        float[] q = screenPoints;
+        float mx = (q[0] + q[2]) / 2, my = (q[1] + q[3]) / 2;
+        float cx = (q[0] + q[2] + q[4] + q[6]) / 4, cy = (q[1] + q[3] + q[5] + q[7]) / 4;
+        float dx = mx - cx, dy = my - cy;
+        float len = (float) Math.hypot(dx, dy);
+        if (len < 1e-3f) { dx = 0; dy = -1; len = 1; }
+        return new float[]{mx + dx / len * 36 * dp, my + dy / len * 36 * dp};
+    }
+
+    private void drawSelection(Canvas canvas) {
+        float[] q = screenPoints;
+        quad(q);
+        canvas.drawPath(scratchPath, outlinePaint);
+        if (!showIcons || !showHandles) return;
+
+        float[] r = rotateHandleScreen();
+        canvas.drawLine((q[0] + q[2]) / 2, (q[1] + q[3]) / 2, r[0], r[1], outlinePaint);
+        drawHandle(canvas, r[0], r[1]);
+        for (int i = 0; i < 8; i += 2) drawHandle(canvas, q[i], q[i + 1]);
+
+        if (showReadout) {
+            RectF cropped = handlingSticker.getCroppedBounds();
+            float scale = handlingSticker.getCurrentScale();
+            int w = Math.round(cropped.width() * scale);
+            int h = Math.round(cropped.height() * scale);
+            int angle = Math.round(handlingSticker.getCurrentAngle());
+            String text = w + " × " + h + (angle == 0 ? "" : " · " + (angle < 0 ? "−" + -angle : String.valueOf(angle)) + "°");
+            drawPillBelow(canvas, text);
+        }
+    }
+
+    /** Sets scratchPath to the quadrilateral of 4 corners given as left-top, right-top, left-bottom, right-bottom. */
+    private void quad(float[] q) {
+        scratchPath.reset();
+        scratchPath.moveTo(q[0], q[1]);
+        scratchPath.lineTo(q[2], q[3]);
+        scratchPath.lineTo(q[6], q[7]);
+        scratchPath.lineTo(q[4], q[5]);
+        scratchPath.close();
+    }
+
+    private void drawHandle(Canvas canvas, float x, float y) {
+        float radius = 7 * dp;
+        canvas.drawCircle(x, y, radius, handleFillPaint);
+        canvas.drawCircle(x, y, radius - 1 * dp, handleStrokePaint);
+    }
+
+    private void drawCropOverlay(Canvas canvas) {
+        float[] q = screenPoints;
+        // Dim everything but the crop.
+        quad(q);
+        scratchPath.addRect(0, 0, getWidth(), getHeight(), Path.Direction.CW);
+        scratchPath.setFillType(Path.FillType.EVEN_ODD);
+        canvas.drawPath(scratchPath, cropDimPaint);
+        scratchPath.setFillType(Path.FillType.WINDING);
+
+        // Outline and rule-of-thirds guides.
+        quad(q);
+        canvas.drawPath(scratchPath, cropLinePaint);
+        for (int k = 1; k <= 2; k++) {
+            float t = k / 3f;
+            canvas.drawLine(lerp(q[0], q[2], t), lerp(q[1], q[3], t), lerp(q[4], q[6], t), lerp(q[5], q[7], t), cropGuidePaint);
+            canvas.drawLine(lerp(q[0], q[4], t), lerp(q[1], q[5], t), lerp(q[2], q[6], t), lerp(q[3], q[7], t), cropGuidePaint);
+        }
+
+        // Corner brackets and edge bars.
+        float arm = 20 * dp;
+        drawBracket(canvas, q[0], q[1], q[2], q[3], q[4], q[5], arm);
+        drawBracket(canvas, q[2], q[3], q[0], q[1], q[6], q[7], arm);
+        drawBracket(canvas, q[4], q[5], q[6], q[7], q[0], q[1], arm);
+        drawBracket(canvas, q[6], q[7], q[4], q[5], q[2], q[3], arm);
+        float bar = 14 * dp;
+        drawEdgeBar(canvas, q[0], q[1], q[2], q[3], bar);
+        drawEdgeBar(canvas, q[4], q[5], q[6], q[7], bar);
+        drawEdgeBar(canvas, q[0], q[1], q[4], q[5], bar);
+        drawEdgeBar(canvas, q[2], q[3], q[6], q[7], bar);
+
+        if (showReadout) {
+            RectF c = handlingSticker.getCroppedBounds();
+            int w = Math.round(c.width());
+            int h = Math.round(c.height());
+            drawPillBelow(canvas, w + " × " + h + " · " + ratioLabel(w, h));
+        }
+    }
+
+    private void drawBracket(Canvas canvas, float x, float y, float ax, float ay, float bx, float by, float arm) {
+        float la = (float) Math.hypot(ax - x, ay - y), lb = (float) Math.hypot(bx - x, by - y);
+        if (la < 1 || lb < 1) return;
+        float a = Math.min(arm, la / 2), b = Math.min(arm, lb / 2);
+        scratchPath.reset();
+        scratchPath.moveTo(x + (ax - x) / la * a, y + (ay - y) / la * a);
+        scratchPath.lineTo(x, y);
+        scratchPath.lineTo(x + (bx - x) / lb * b, y + (by - y) / lb * b);
+        canvas.drawPath(scratchPath, cropBracketPaint);
+    }
+
+    private void drawEdgeBar(Canvas canvas, float x1, float y1, float x2, float y2, float half) {
+        float len = (float) Math.hypot(x2 - x1, y2 - y1);
+        if (len < 4 * half) return;
+        float mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
+        float ux = (x2 - x1) / len, uy = (y2 - y1) / len;
+        canvas.drawLine(mx - ux * half, my - uy * half, mx + ux * half, my + uy * half, cropBracketPaint);
+    }
+
+    private static float lerp(float a, float b, float t) {
+        return a + (b - a) * t;
+    }
+
+    /** The matching common ratio, e.g. "4:3", else the ratio as a decimal. */
+    static String ratioLabel(int w, int h) {
+        if (w <= 0 || h <= 0) return "";
+        int[][] common = {{1, 1}, {4, 3}, {3, 4}, {3, 2}, {2, 3}, {16, 9}, {9, 16}, {5, 4}, {4, 5}, {2, 1}, {1, 2}};
+        double r = (double) w / h;
+        for (int[] c : common) {
+            if (Math.abs(r - (double) c[0] / c[1]) < 0.01) return c[0] + ":" + c[1];
+        }
+        return String.format(java.util.Locale.US, "%.2f:1", r);
+    }
+
+    /** A rounded label centered under the selection. */
+    private void drawPillBelow(Canvas canvas, String text) {
+        float[] q = screenPoints;
+        float bottom = Math.max(Math.max(q[1], q[3]), Math.max(q[5], q[7]));
+        float cx = (q[0] + q[2] + q[4] + q[6]) / 4;
+        float padX = 10 * dp, h = 24 * dp;
+        float w = pillTextPaint.measureText(text) + 2 * padX;
+        float top = Math.min(bottom + 18 * dp, getHeight() - h - 8 * dp);
+        float left = Math.max(8 * dp, Math.min(cx - w / 2, getWidth() - w - 8 * dp));
+        canvas.drawRoundRect(left, top, left + w, top + h, 8 * dp, 8 * dp, pillPaint);
+        Paint.FontMetrics fm = pillTextPaint.getFontMetrics();
+        canvas.drawText(text, left + padX, top + h / 2 - (fm.ascent + fm.descent) / 2, pillTextPaint);
     }
 
     private float roundOff(float rotation) {
@@ -291,9 +499,7 @@ public class StickerView extends FrameLayout {
         icon.setCanvasMatrix(canvasMatrix.getMatrix());
         Matrix a = new Matrix();
         canvasMatrix.invert(a);
-        float radius = a.mapRadius(BitmapStickerIcon.DEFAULT_ICON_RADIUS);
-        icon.setIconRadius(radius);
-        icon.getMatrix().postScale(radius / BitmapStickerIcon.DEFAULT_ICON_RADIUS, radius / BitmapStickerIcon.DEFAULT_ICON_RADIUS, x, y);
+        icon.setIconRadius(a.mapRadius(24 * dp)); // touch target, in world units
         icon.recalcFinalMatrix();
     }
 
@@ -483,6 +689,11 @@ public class StickerView extends FrameLayout {
     @Nullable
     public Sticker getCurrentSticker() {
         return handlingSticker;
+    }
+
+    @NonNull
+    public List<BitmapStickerIcon> getDefaultIcons() {
+        return defaultIcons;
     }
 
     @NonNull

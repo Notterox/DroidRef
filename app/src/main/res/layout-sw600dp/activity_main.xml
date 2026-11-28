@@ -1,0 +1,263 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tablet layout (redesign droid#30): three-part top bar, side bar, popovers. -->
+<layout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:context=".MainActivity">
+
+    <data class=".databinding.ActivityMainBinding">
+        <variable name="viewModel" type="com.xiaopo.flying.sticker.StickerViewModel" />
+    </data>
+
+    <FrameLayout
+        android:id="@+id/activity_main"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/board">
+
+        <com.xiaopo.flying.sticker.StickerView
+            android:id="@+id/sticker_view"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            app:accentColor="@color/accent"
+            app:activeIcons="@={viewModel.activeIcons}"
+            app:bringToFrontCurrentSticker="true"
+            app:canvasMatrix="@{viewModel.canvasMatrix}"
+            app:constrained="@{viewModel.constrained}"
+            app:currentIcon="@{viewModel.currentIcon}"
+            app:currentMode="@{viewModel.currentMode}"
+            app:gestureDetector="@{viewModel.gestureListener}"
+            app:handlingSticker="@{viewModel.handlingSticker}"
+            app:icons="@{viewModel.icons}"
+            app:isCropActive="@{viewModel.isCropActive}"
+            app:isLocked="@{viewModel.isLocked}"
+            app:mustLockToPan="@{viewModel.mustLockToPan}"
+            app:onTouchListener="@{viewModel.onTouchListener}"
+            app:rotationEnabled="@{viewModel.rotationEnabled}"
+            app:showAuxiliaryLines="false"
+            app:showBorder="true"
+            app:showIcons="true"
+            app:stickers="@{viewModel.stickers}" />
+
+        <!-- Top bar: board actions | board name | tools -->
+        <LinearLayout
+            android:id="@+id/topBar"
+            android:layout_width="match_parent"
+            android:layout_height="@dimen/top_bar_height"
+            android:background="@drawable/bg_bar"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView android:id="@+id/buttonBoards" style="@style/BarTextButton" android:text="Boards" />
+                <ImageButton android:id="@+id/buttonActions" style="@style/IconButton" android:contentDescription="Actions" android:src="@drawable/ic_actions" />
+                <ImageButton android:id="@+id/buttonAddImage" style="@style/IconButton" android:contentDescription="Add image" android:src="@drawable/ic_add_image" />
+                <ImageButton android:id="@+id/buttonFit" style="@style/IconButton" android:contentDescription="Fit all images to view" android:src="@drawable/ic_fit" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/textBoardName"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxWidth="320dp"
+                    android:maxLines="1"
+                    android:textColor="@color/text"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/textSaveState"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="end|center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton android:id="@+id/buttonToolArrange" style="@style/IconButton" android:contentDescription="Arrange" android:src="@drawable/ic_arrange" />
+                <ImageButton android:id="@+id/buttonToolDraw" style="@style/IconButton" android:contentDescription="Draw" android:src="@drawable/ic_draw" />
+                <ImageButton android:id="@+id/buttonToolErase" style="@style/IconButton" android:contentDescription="Erase" android:src="@drawable/ic_erase" />
+
+                <FrameLayout
+                    android:id="@+id/buttonToolColor"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:background="@drawable/bg_icon_button"
+                    android:contentDescription="Colour">
+
+                    <xyz.ruin.droidref.ui.SwatchView
+                        android:id="@+id/toolColorSwatch"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent" />
+                </FrameLayout>
+
+                <View
+                    android:layout_width="1dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@color/divider" />
+
+                <ImageButton android:id="@+id/buttonHideUi" style="@style/IconButton" android:contentDescription="Hide interface" android:src="@drawable/ic_eye" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <include layout="@layout/header_crop" />
+
+        <!-- Side bar: size, eyedropper, opacity (Draw/Erase only), undo/redo -->
+        <LinearLayout
+            android:id="@+id/sideBar"
+            android:layout_width="52dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="start|center_vertical"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_panel"
+            android:elevation="8dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp">
+
+            <LinearLayout
+                android:id="@+id/sideBarBrush"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <xyz.ruin.droidref.ui.BarSlider
+                    android:id="@+id/sliderSize"
+                    android:layout_width="match_parent"
+                    android:layout_height="174dp"
+                    android:contentDescription="Brush size"
+                    android:orientation="vertical" />
+
+                <ImageButton
+                    android:id="@+id/buttonEyedropper"
+                    style="@style/IconButton"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="6dp"
+                    android:layout_marginBottom="6dp"
+                    android:contentDescription="Pick a colour from the board"
+                    android:src="@drawable/ic_eyedropper" />
+
+                <xyz.ruin.droidref.ui.BarSlider
+                    android:id="@+id/sliderOpacity"
+                    android:layout_width="match_parent"
+                    android:layout_height="174dp"
+                    android:contentDescription="Opacity"
+                    android:orientation="vertical" />
+            </LinearLayout>
+
+            <ImageButton android:id="@+id/buttonUndo" style="@style/IconButton" android:contentDescription="Undo" android:src="@drawable/ic_undo" />
+            <ImageButton android:id="@+id/buttonRedo" style="@style/IconButton" android:contentDescription="Redo" android:src="@drawable/ic_redo" />
+        </LinearLayout>
+
+        <!-- Brush size / opacity while dragging the side sliders -->
+        <TextView
+            android:id="@+id/sliderReadout"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_gravity="start|center_vertical"
+            android:layout_marginStart="76dp"
+            android:background="@drawable/bg_pill"
+            android:drawablePadding="10dp"
+            android:gravity="center_vertical"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:textColor="@color/text"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <include
+            layout="@layout/bar_selection"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="22dp" />
+
+        <include
+            layout="@layout/bar_crop"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="22dp" />
+
+        <!-- Popovers under the top bar -->
+        <include
+            layout="@layout/panel_actions"
+            android:layout_width="392dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="60dp" />
+
+        <include
+            layout="@layout/panel_brushes"
+            android:layout_width="420dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="60dp"
+            android:layout_marginEnd="12dp" />
+
+        <include
+            layout="@layout/panel_color"
+            android:layout_width="360dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="60dp"
+            android:layout_marginEnd="12dp" />
+
+        <ImageButton
+            android:id="@+id/buttonShowUi"
+            style="@style/IconButton"
+            android:layout_gravity="top|end"
+            android:layout_margin="8dp"
+            android:background="@drawable/bg_pill"
+            android:contentDescription="Show interface"
+            android:src="@drawable/ic_eye_off"
+            android:visibility="gone" />
+
+        <FrameLayout
+            android:id="@+id/progressBarHolder"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:alpha="0.4"
+            android:animateLayoutChanges="true"
+            android:background="#000000"
+            android:clickable="true"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:id="@+id/progressBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:indeterminate="true" />
+        </FrameLayout>
+    </FrameLayout>
+</layout>

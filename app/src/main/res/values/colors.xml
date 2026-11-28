@@ -1,11 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-  <color name="colorPrimary">@android:color/black</color>
-  <color name="colorPrimaryDark">@android:color/black</color>
-  <color name="colorAccent">@android:color/white</color>
+  <!-- Redesign tokens (droid#30). -->
+  <color name="board">#FF262628</color>
+  <color name="bar">#F0141416</color>
+  <color name="popover">#FF1D1D20</color>
+  <color name="sheet">#F718181B</color>
+  <color name="accent">#FF4FC3F7</color>
+  <color name="accent_soft">#244FC3F7</color>
+  <color name="accent_softer">#1A4FC3F7</color>
+  <color name="text">#FFE8E8EA</color>
+  <color name="text_secondary">#FFA9A9AF</color>
+  <color name="text_tertiary">#FFC9C9CE</color>
+  <color name="icon">#FFD6D6DA</color>
+  <color name="danger">#FFFF8A80</color>
+  <color name="danger_secondary">#FFB49A98</color>
+  <color name="hairline">#0FFFFFFF</color>
+  <color name="divider">#1FFFFFFF</color>
+  <color name="chip_group">#FF2A2A2E</color>
+  <color name="chip_selected">#FF45454B</color>
+  <color name="chip_selected_text">#FFF2F2F4</color>
+  <color name="chip_text">#FFB8B8BD</color>
+  <color name="track">#FF3A3A3E</color>
+  <color name="track_fill">#FF6B6B72</color>
+  <color name="thumb">#FFF2F2F4</color>
+  <color name="card">#FF26262A</color>
+  <color name="pill">#E0121214</color>
+  <color name="scrim">#66000000</color>
 
+  <!-- Old names, still used by the theme. -->
+  <color name="colorPrimary">#FF141416</color>
+  <color name="colorPrimaryDark">#FF141416</color>
+  <color name="colorAccent">#FF4FC3F7</color>
   <color name="sticker_border">#B0B0B0</color>
   <color name="disabled">#686868</color>
   <color name="enabled">#4FC3F7</color>
-  <color name="icon">#FF666666</color>
 </resources>

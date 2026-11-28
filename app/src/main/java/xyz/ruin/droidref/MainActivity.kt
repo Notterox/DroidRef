@@ -3,10 +3,18 @@ package xyz.ruin.droidref
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
+import android.provider.MediaStore
+import android.view.MotionEvent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -18,15 +26,14 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.databinding.DataBindingUtil
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.xiaopo.flying.sticker.*
 import com.xiaopo.flying.sticker.StickerView.OnStickerOperationListener
-import com.xiaopo.flying.sticker.iconEvents.DeleteIconEvent
-import com.xiaopo.flying.sticker.iconEvents.FlipHorizontallyEvent
-import com.xiaopo.flying.sticker.iconEvents.FlipVerticallyEvent
-import com.xiaopo.flying.sticker.iconEvents.ZoomIconEvent
+import com.xiaopo.flying.sticker.ink.InkDecorator
+import com.xiaopo.flying.sticker.ink.InkRenderer
 import com.xiaopo.flying.sticker.pureref.PurFormatException
 import com.xiaopo.flying.sticker.pureref.PureRefBoards
 import kotlinx.coroutines.CancellationException
@@ -44,13 +51,25 @@ import java.util.*
 class MainActivity : AppCompatActivity() {
     private lateinit var stickerViewModel: StickerViewModel
     private lateinit var binding: ActivityMainBinding
-    private var rotateToastShowed = false;
+    private lateinit var chrome: BoardChrome
+
+    private val host = object : BoardChrome.Host {
+        override fun newBoard() = confirmNewBoard()
+        override fun openBoard() = load()
+        override fun save() = this@MainActivity.save()
+        override fun saveAs() = this@MainActivity.saveAs()
+        override fun exportPureRef() = askName("Export PureRef board", PUREREF_EXTENSION) { exportPureRef(it) }
+        override fun exportPng() = askName("Export PNG", "png") { exportPng(it) }
+        override fun pickImages() = addSticker()
+        override fun pasteImages() = this@MainActivity.pasteImages()
+        override fun addFromLink() = askForLink()
+        override fun takePhoto() = this@MainActivity.takePhoto()
+        override fun applyAllCrops() = confirmCropAll()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Timber.plant(Timber.DebugTree())
         super.onCreate(savedInstanceState)
-        setContentView(R.layout.activity_main)
-
         binding = DataBindingUtil.setContentView(this, R.layout.activity_main)
 
         stickerViewModel = ViewModelProvider(this).get(StickerViewModel::class.java)
@@ -59,8 +78,13 @@ class MainActivity : AppCompatActivity() {
         binding.executePendingBindings()
         binding.lifecycleOwner = this
 
-        setupIcons()
-        setupButtons()
+        // Handles (scale corners, rotate, crop) come from StickerView's defaults.
+        stickerViewModel.icons.value = ArrayList(binding.stickerView.defaultIcons)
+        stickerViewModel.activeIcons.value = stickerViewModel.icons.value
+        binding.stickerView.setDecorator(InkDecorator(stickerViewModel))
+
+        chrome = BoardChrome(this, binding.root, stickerViewModel, binding.stickerView, host)
+        chrome.setup()
 
         handleIntent(intent)
         intent.type = null // Don't run again if rotated/etc.
@@ -110,7 +134,7 @@ class MainActivity : AppCompatActivity() {
         addImageFromUrl(url)
     }
 
-    private fun addImageFromUrl(url: String) {
+    private fun addImageFromUrl(url: String, cascade: Int = 0) {
         lifecycleScope.launch {
             showProgress(true)
             try {
@@ -118,7 +142,7 @@ class MainActivity : AppCompatActivity() {
                     ImageFetcher { ImageCodec.readSize(it) != null }.fetch(url)
                 }
                 Timber.i("Downloaded %d bytes from %s", fetched.bytes.size, fetched.url)
-                addImage(fetched.bytes)
+                addImage(fetched.bytes, cascade)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -145,50 +169,6 @@ class MainActivity : AppCompatActivity() {
     private fun showProgress(loading: Boolean) {
         loadsInProgress = maxOf(0, loadsInProgress + if (loading) 1 else -1)
         binding.progressBarHolder.visibility = if (loadsInProgress > 0) View.VISIBLE else View.GONE
-    }
-
-    private fun setupIcons() {
-        //currently you can config your own icons and icon event
-        //the event you can custom
-        val deleteIcon = BitmapStickerIcon(
-            ContextCompat.getDrawable(
-                this,
-                com.xiaopo.flying.sticker.R.drawable.sticker_ic_close_white_18dp
-            ),
-            BitmapStickerIcon.LEFT_TOP
-        )
-        deleteIcon.iconEvent = DeleteIconEvent()
-        val zoomIcon = BitmapStickerIcon(
-            ContextCompat.getDrawable(
-                this,
-                com.xiaopo.flying.sticker.R.drawable.sticker_ic_scale_white_18dp
-            ),
-            BitmapStickerIcon.RIGHT_BOTTOM
-        )
-        zoomIcon.iconEvent = ZoomIconEvent()
-        val flipIcon = BitmapStickerIcon(
-            ContextCompat.getDrawable(
-                this,
-                com.xiaopo.flying.sticker.R.drawable.sticker_ic_flip_white_18dp
-            ),
-            BitmapStickerIcon.RIGHT_TOP
-        )
-        flipIcon.iconEvent = FlipHorizontallyEvent()
-        val flipVerticallyIcon = BitmapStickerIcon(
-            ContextCompat.getDrawable(
-                this,
-                com.xiaopo.flying.sticker.R.drawable.sticker_ic_flip_vert_white_18dp
-            ),
-            BitmapStickerIcon.LEFT_BOTTOM
-        )
-        flipVerticallyIcon.iconEvent = FlipVerticallyEvent()
-        stickerViewModel.icons.value = arrayListOf(
-            deleteIcon,
-            zoomIcon,
-            flipIcon,
-            flipVerticallyIcon
-        )
-        stickerViewModel.activeIcons.value = stickerViewModel.icons.value
     }
 
     private fun save() {
@@ -239,6 +219,7 @@ class MainActivity : AppCompatActivity() {
             val saveDir = getSaveDirectory()
             val file = File(saveDir, fileName)
             val serializer = StickerViewSerializer()
+            stickerViewModel.boardName = File(fileName).nameWithoutExtension
             val board = serializer.snapshot(stickerViewModel)
 
             lifecycleScope.launch {
@@ -249,6 +230,7 @@ class MainActivity : AppCompatActivity() {
                         serializer.write(board, file)
                     }
                     stickerViewModel.currentFileName = fileName
+                    chrome.markSaved()
                     Toast.makeText(this@MainActivity, "Saved to $file", Toast.LENGTH_SHORT).show()
                 } catch (e: IOException) {
                     Timber.e(e, "Error writing %s", file)
@@ -317,7 +299,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 serializer.applyBoard(stickerViewModel, loaded)
                 stickerViewModel.currentFileName = fileName
-                stickerViewModel.isLocked.value = true
+                stickerViewModel.isLocked.value = false
+                chrome.markSaved()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -345,7 +328,9 @@ class MainActivity : AppCompatActivity() {
                 StickerViewSerializer().applyBoard(stickerViewModel, imported.board)
                 // Saving writes a DroidRef board, so don't offer to overwrite the .pur.
                 stickerViewModel.currentFileName = null
-                stickerViewModel.isLocked.value = true
+                stickerViewModel.boardName = File(fileName).nameWithoutExtension
+                stickerViewModel.isLocked.value = false
+                chrome.markSaved()
                 Toast.makeText(this@MainActivity, importSummary(imported), Toast.LENGTH_LONG).show()
             } catch (e: CancellationException) {
                 throw e
@@ -402,6 +387,34 @@ class MainActivity : AppCompatActivity() {
         stickerViewModel.removeAllStickers()
         stickerViewModel.resetView()
         stickerViewModel.currentFileName = null
+        stickerViewModel.boardName = null
+        stickerViewModel.onBoardReplaced(emptyList())
+        chrome.markSaved()
+    }
+
+    private fun hasUnsavedChanges() =
+        (stickerViewModel.stickers.value!!.isNotEmpty() || stickerViewModel.hasInk()) && chrome.isEdited()
+
+    private fun confirmNewBoard() {
+        if (!hasUnsavedChanges()) {
+            newBoard()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Start a new board?")
+            .setMessage("This board has unsaved changes.")
+            .setPositiveButton("Discard and start new") { _, _ -> newBoard() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmCropAll() {
+        AlertDialog.Builder(this)
+            .setTitle("Apply all crops?")
+            .setMessage("Trims every image to its crop for good. This can't be undone, but saves space and can speed things up.")
+            .setPositiveButton("Apply") { _, _ -> cropAll() }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun cropAll() {
@@ -416,11 +429,14 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent()
         intent.type = "image/*"
         intent.action = Intent.ACTION_GET_CONTENT
-        startActivityForResult(Intent.createChooser(intent, "Select Image"), INTENT_PICK_IMAGE)
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        startActivityForResult(Intent.createChooser(intent, "Add images"), INTENT_PICK_IMAGE)
     }
 
     /** Adds the image at [uri] (from a share or the picker). Errors are reported, never thrown. */
-    private fun doAddSticker(uri: Uri) {
+    private fun doAddSticker(uri: Uri) = doAddSticker(uri, 0)
+
+    private fun doAddSticker(uri: Uri, cascade: Int) {
         lifecycleScope.launch {
             showProgress(true)
             try {
@@ -428,7 +444,7 @@ class MainActivity : AppCompatActivity() {
                     val stream = contentResolver.openInputStream(uri) ?: throw IOException("No data")
                     stream.use { ImageFetcher.readUpTo(it, ImageFetcher.MAX_IMAGE_BYTES) }
                 }
-                addImage(bytes)
+                addImage(bytes, cascade)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -445,7 +461,7 @@ class MainActivity : AppCompatActivity() {
      * Adds an image from its encoded bytes, which are kept as-is and saved with the board.
      * It's shown at full resolution unless that exceeds [ImageCodec.MAX_SIDE]/[ImageCodec.MAX_PIXELS].
      */
-    private suspend fun addImage(bytes: ByteArray) {
+    private suspend fun addImage(bytes: ByteArray, cascade: Int = 0) {
         val (bitmap, sha) = withContext(Dispatchers.Default) {
             val size = ImageCodec.readSize(bytes) ?: throw IOException("Not a supported image")
             val shown = ImageCodec.displaySize(size)
@@ -453,94 +469,42 @@ class MainActivity : AppCompatActivity() {
             Timber.i("Adding %dx%d image, shown at %dx%d", size.width, size.height, bitmap.width, bitmap.height)
             bitmap to StickerViewSerializer.sha256(bytes)
         }
-        stickerViewModel.addSticker(DrawableSticker(BitmapDrawable(resources, bitmap), bytes, sha))
+        val sticker = DrawableSticker(BitmapDrawable(resources, bitmap), bytes, sha)
+        stickerViewModel.addSticker(sticker)
+        if (cascade > 0) {
+            // Several images at once: fan them out so they don't hide each other.
+            val step = 32 * resources.displayMetrics.density / stickerViewModel.canvasMatrix.value!!.getMatrix().mapRadius(1f)
+            sticker.matrix.postTranslate(cascade * step, cascade * step)
+            sticker.recalcFinalMatrix()
+            binding.stickerView.invalidate()
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (resultCode == Activity.RESULT_OK) {
             when (requestCode) {
-                INTENT_PICK_IMAGE -> data?.data?.let(::doAddSticker)
+                INTENT_PICK_IMAGE -> {
+                    val clip = data?.clipData
+                    if (clip != null && clip.itemCount > 0) {
+                        for (i in 0 until clip.itemCount) doAddSticker(clip.getItemAt(i).uri, i)
+                    } else {
+                        data?.data?.let(::doAddSticker)
+                    }
+                }
+                INTENT_TAKE_PHOTO -> cameraFile?.let { doAddSticker(Uri.fromFile(it)) }
                 INTENT_PICK_SAVED_FILE -> data?.data?.let(::doLoad)
             }
         }
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    private fun setupButtons() {
-        binding.buttonOpen.setOnClickListener { load() }
-
-        binding.buttonSave.setOnClickListener { save() }
-
-        binding.buttonSaveAs.setOnClickListener { saveAs() }
-
-        binding.buttonNew.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setIcon(android.R.drawable.ic_dialog_alert)
-                .setTitle("Confirm")
-                .setMessage("Are you sure you want to create a new board?")
-                .setPositiveButton("Yes") { _, _ -> newBoard() }
-                .setNegativeButton("No", null)
-                .show()
-        }
-
-        binding.buttonCropAll.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setIcon(android.R.drawable.ic_dialog_alert)
-                .setTitle("Confirm")
-                .setMessage("Are you sure you want to crop all images? This will permanently modify the images to match their cropped areas, but it can save  space and improve performance.")
-                .setPositiveButton("Yes") { _, _ -> cropAll() }
-                .setNegativeButton("No", null)
-                .show()
-        }
-
-        binding.buttonAdd.setOnClickListener {
-            addSticker()
-        }
-
-        binding.buttonReset.setOnClickListener { stickerViewModel.resetView() }
-
-        binding.buttonDuplicate.setOnClickListener { stickerViewModel.duplicateCurrentSticker() }
-
-        binding.buttonLock.setOnCheckedChangeListener { _, isToggled ->
-            stickerViewModel.isLocked.value = isToggled
-        }
-
-        binding.buttonCrop.setOnCheckedChangeListener { _, isToggled ->
-            stickerViewModel.isCropActive.value = isToggled
-        }
-
-        binding.buttonResetZoom.setOnClickListener {
-            stickerViewModel.resetCurrentStickerZoom()
-        }
-
-        binding.buttonResetCrop.setOnClickListener {
-            stickerViewModel.resetCurrentStickerCropping()
-        }
-
-        binding.buttonHideShowUI.setOnCheckedChangeListener { _, isToggled ->
-            setUIVisibility(isToggled)
-        }
-        binding.buttonRotate.setOnLongClickListener {
-            stickerViewModel.resetCurrentStickerRotation();
-            true
-        }
-    }
-
-    private fun setUIVisibility(isToggled: Boolean) {
-        if (isToggled) {
-            binding.toolbarTop.visibility = View.GONE;
-            binding.toolbarBottom.visibility = View.GONE;
-            val top = ContextCompat.getDrawable(this, R.drawable.ic_baseline_visibility_off_24)
-            binding.buttonHideShowUI.setCompoundDrawablesWithIntrinsicBounds(null, top, null, null)
-        } else {
-            binding.toolbarTop.visibility = View.VISIBLE;
-            binding.toolbarBottom.visibility = View.VISIBLE;
-            val top = ContextCompat.getDrawable(this, R.drawable.ic_baseline_visibility_24)
-            binding.buttonHideShowUI.setCompoundDrawablesWithIntrinsicBounds(null, top, null, null)
-        }
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (::chrome.isInitialized && chrome.dispatchTouch(ev)) return true
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onBackPressed() {
+        if (chrome.onBack()) return
         AlertDialog.Builder(this)
             .setIcon(android.R.drawable.ic_dialog_alert)
             .setTitle("Confirm")
@@ -548,6 +512,128 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Yes") { _, _ -> finish() }
             .setNegativeButton("No", null)
             .show()
+    }
+
+    /** Adds every image and image link on the clipboard. */
+    private fun pasteImages() {
+        val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
+        if (clip == null || clip.itemCount == 0) {
+            Toast.makeText(this, "The clipboard is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        var added = 0
+        for (i in 0 until clip.itemCount) {
+            val item = clip.getItemAt(i)
+            val uri = item.uri
+            if (uri != null) {
+                doAddSticker(uri, added++)
+                continue
+            }
+            val fromHtml = item.htmlText?.let { html ->
+                Regex("""<img[^>]+src\s*=\s*["']([^"']+)""", RegexOption.IGNORE_CASE).findAll(html).map { it.groupValues[1] }.toList()
+            }.orEmpty()
+            val urls = (fromHtml + LinkUrls.extractUrls(item.text?.toString().orEmpty())).filter { it.startsWith("http") }.distinct()
+            for (url in urls) addImageFromUrl(url, added++)
+        }
+        if (added == 0) Toast.makeText(this, "No images or image links on the clipboard", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun askForLink() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            hint = "https://…"
+            val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
+            clip?.getItemAt(0)?.text?.toString()?.let { LinkUrls.extractUrls(it).firstOrNull() }?.let { setText(it) }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Add image from link")
+            .setView(input)
+            .setPositiveButton("Add") { _, _ ->
+                val url = LinkUrls.extractUrls(input.text.toString()).firstOrNull()
+                if (url == null) Toast.makeText(this, "That isn't a web address", Toast.LENGTH_SHORT).show()
+                else addImageFromUrl(url)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private var cameraFile: File? = null
+
+    private fun takePhoto() {
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        val file = File(dir, "photo-${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            .putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            cameraFile = file
+            startActivityForResult(intent, INTENT_TAKE_PHOTO)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "No camera app found", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Asks for a file name (no extension), defaulting to the board's name. */
+    private fun askName(title: String, extension: String, then: (String) -> Unit) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(chrome.boardTitle())
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("Saved to Pictures/DroidRef as .$extension")
+            .setView(input)
+            .setPositiveButton("Export") { _, _ -> then(input.text.toString().ifBlank { "board" }) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Renders the whole board, with ink, into one PNG (longest side up to 4096 px). */
+    private fun exportPng(name: String) {
+        requestPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (!hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) return
+        val vm = stickerViewModel
+        val stickers = vm.stickers.value!!
+        val bounds = StickerFit.bounds(stickers) ?: RectF()
+        if (vm.showInk.value == true) vm.boardInk.forEach { if (bounds.isEmpty) bounds.set(it.bounds) else bounds.union(it.bounds) }
+        if (bounds.isEmpty) {
+            Toast.makeText(this, "The board is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val margin = maxOf(bounds.width(), bounds.height()) * 0.03f
+        bounds.inset(-margin, -margin)
+        val scale = minOf(4096f / maxOf(bounds.width(), bounds.height()), 4f)
+        val bmp = Bitmap.createBitmap(maxOf(1, (bounds.width() * scale).toInt()), maxOf(1, (bounds.height() * scale).toInt()), Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(ContextCompat.getColor(this, R.color.board))
+        val toImage = Matrix().apply { setTranslate(-bounds.left, -bounds.top); postScale(scale, scale) }
+        for (s in stickers) {
+            val saved = Matrix(s.canvasMatrix)
+            s.setCanvasMatrix(toImage)
+            s.draw(canvas)
+            if (vm.showInk.value == true) InkRenderer.draw(canvas, s.ink, s.finalMatrix, s.croppedBounds)
+            s.setCanvasMatrix(saved)
+        }
+        if (vm.showInk.value == true) InkRenderer.draw(canvas, vm.boardInk, toImage)
+
+        val file = File(getSaveDirectory(), File(name).nameWithoutExtension + ".png")
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                withContext(Dispatchers.IO) {
+                    file.parentFile?.mkdirs()
+                    file.outputStream().buffered().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }
+                Toast.makeText(this@MainActivity, "Exported ${bmp.width}×${bmp.height} PNG to $file", Toast.LENGTH_LONG).show()
+            } catch (e: Exception) {
+                Timber.e(e, "Error exporting %s", file)
+                Toast.makeText(this@MainActivity, "Couldn't export: ${describe(e)}", Toast.LENGTH_LONG).show()
+            } finally {
+                bmp.recycle()
+                showProgress(false)
+            }
+        }
     }
 
     private fun hasPermission(permission: String) =
@@ -618,5 +704,6 @@ class MainActivity : AppCompatActivity() {
 
         const val INTENT_PICK_IMAGE = 1
         const val INTENT_PICK_SAVED_FILE = 2
+        const val INTENT_TAKE_PHOTO = 3
     }
 }

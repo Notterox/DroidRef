@@ -1,0 +1,5 @@
+<resources>
+  <!-- Tablet -->
+  <dimen name="top_bar_height">52dp</dimen>
+  <dimen name="color_disc_size">236dp</dimen>
+</resources>
