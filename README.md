@@ -1,5 +1,7 @@
 # DroidRef
 
+A modified fork of [DroidRef](https://github.com/Ruin0x11/DroidRef) by Ruin0x11.
+
 ![Arrange](static/screenshot-arrange.png)
 
 | Draw | Colour |
@@ -17,3 +19,11 @@
 - **Undo/redo** for every edit.
 - **Files**: save boards with original image quality; open PureRef `.pur` files (1.x and 2.x); export to `.pur` or PNG.
 - **Phone and tablet** layouts; hide the interface to see only the board.
+
+## Credits
+
+Based on [DroidRef](https://github.com/Ruin0x11/DroidRef) by Ruin0x11. Most of the canvas code was adapted from [StickerView](https://github.com/wuapnjie/StickerView).
+
+## License
+
+MIT, see [LICENSE](LICENSE).
