@@ -828,6 +828,11 @@ open class StickerViewModel :
                 } else if (event.flags and FLAG_CANCELED != 0) {
                     cancelInk() // the system decided this was a palm, not a stroke
                 } else {
+                    if (!erasing) {
+                        val pt = floatArrayOf(event.x, event.y)
+                        screenToLayer.mapPoints(pt)
+                        inkBuilder?.finish(pt[0], pt[1], pressureOf(event, -1))
+                    }
                     finishInk()
                 }
             }

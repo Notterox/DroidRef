@@ -111,6 +111,25 @@ class StrokeBuilder(
         preview = null
     }
 
+    /**
+     * Ends the stroke exactly where the pen lifted. Smoothing trails the input, so without this
+     * the line would stop short of the lift point.
+     */
+    fun finish(x: Float, y: Float, pressure: Float) {
+        if (count == 0) return add(x, y, pressure)
+        val lx = data[(count - 1) * 3]
+        val ly = data[(count - 1) * 3 + 1]
+        if (hypot(x - lx, y - ly) < 0.5f) return
+        if ((count + 1) * 3 > data.size) data = data.copyOf(data.size * 2)
+        data[count * 3] = x
+        data[count * 3 + 1] = y
+        data[count * 3 + 2] = pressure.coerceIn(0f, 1f)
+        count++
+        sx = x
+        sy = y
+        preview = null
+    }
+
     /** The stroke as drawn so far. */
     fun current(): Stroke? = if (count == 0) null else preview ?: Stroke(data.copyOf(count * 3), color, size, opacity, brush).also { preview = it }
 
