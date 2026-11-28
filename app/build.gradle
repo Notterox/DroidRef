@@ -13,16 +13,32 @@ android {
         // Kept at 29: raising it enables scoped storage, which breaks the
         // app's current save/load paths (getExternalStorageDirectory).
         targetSdk = 29
-        versionCode = 3
-        versionName = "1.1.0"
+        // CI passes -PversionCode/-PversionName for releases (see .github/RELEASING.md).
+        versionCode = (project.findProperty('versionCode') ?: '3') as Integer
+        versionName = project.findProperty('versionName') ?: "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // Release signing comes from the environment, never from the repo. Without
+    // DROIDREF_KEYSTORE the release APK is left unsigned.
+    def releaseKeystore = System.getenv('DROIDREF_KEYSTORE')
+    signingConfigs {
+        release {
+            if (releaseKeystore) {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv('DROIDREF_KEYSTORE_PASSWORD')
+                keyAlias = System.getenv('DROIDREF_KEY_ALIAS')
+                keyPassword = System.getenv('DROIDREF_KEY_PASSWORD')
+            }
+        }
     }
 
     buildTypes {
         release {
             minifyEnabled = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (releaseKeystore) signingConfig = signingConfigs.release
         }
     }
 
