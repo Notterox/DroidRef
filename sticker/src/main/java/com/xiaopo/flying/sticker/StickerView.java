@@ -51,6 +51,9 @@ public class StickerView extends FrameLayout {
     public static final int FLIP_HORIZONTALLY = 1;
     public static final int FLIP_VERTICALLY = 1 << 1;
 
+    /** New images bigger than this fraction of the view are shrunk on the canvas to fit it. */
+    public static final float FIT_TO_VIEW_FRACTION = 0.8f;
+
     private List<Sticker> stickers = new ArrayList<>();
     private final List<BitmapStickerIcon> icons = new ArrayList<>(4);
     private final List<BitmapStickerIcon> cropIcons = new ArrayList<>(4);
@@ -335,20 +338,13 @@ public class StickerView extends FrameLayout {
         sticker.getMatrix().reset();
         sticker.recalcFinalMatrix();
 
-        float scaleFactor, widthScaleFactor, heightScaleFactor;
-        float[] worldSize = {getWidth(), getHeight()};
-        Matrix a = new Matrix();
-        canvasMatrix.invert(a);
-        a.mapVectors(worldSize);
-        float worldWidth = worldSize[0];
-        float worldHeight = worldSize[1];
-
+        // Images keep their full pixel size, so a large one would land far bigger than the
+        // screen. Shrink it on the canvas (not its pixels) to fit the view; never enlarge.
         PointF scaled = getScaledSize(sticker);
-
-        widthScaleFactor = (float)sticker.getWidth() / scaled.x;
-        heightScaleFactor = (float)sticker.getHeight() / scaled.y;
-        scaleFactor = Math.min(widthScaleFactor, heightScaleFactor);
-        //sticker.getMatrix().postScale(scaleFactor / 2, scaleFactor / 2);
+        float fit = Math.min(1f, Math.min(
+                FIT_TO_VIEW_FRACTION * getWidth() / Math.abs(scaled.x),
+                FIT_TO_VIEW_FRACTION * getHeight() / Math.abs(scaled.y)));
+        sticker.getMatrix().setScale(fit, fit);
         sticker.recalcFinalMatrix();
 
         setStickerPosition(sticker, position);
@@ -375,11 +371,15 @@ public class StickerView extends FrameLayout {
             screenX = (getWidth() / 2f) - (scaled.x / 2f);
         }
 
+        // Screen position -> world position, then move the sticker there keeping its scale.
         float[] temp2 = {screenX, screenY};
         Matrix a = new Matrix();
-        sticker.getFinalMatrix().invert(a);
+        canvasMatrix.invert(a);
         a.mapPoints(temp2);
-        sticker.getMatrix().setTranslate(temp2[0], temp2[1]);
+        float[] values = new float[9];
+        sticker.getMatrix().getValues(values);
+        sticker.getMatrix().postTranslate(temp2[0] - values[Matrix.MTRANS_X], temp2[1] - values[Matrix.MTRANS_Y]);
+        sticker.recalcFinalMatrix();
     }
 
     public Sticker getHandlingSticker() {

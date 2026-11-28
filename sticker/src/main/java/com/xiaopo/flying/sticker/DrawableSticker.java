@@ -25,6 +25,10 @@ public class DrawableSticker extends Sticker {
         cacheBitmap();
     }
 
+    /**
+     * @param bitmapCache the image's encoded bytes (ideally the original file), saved with the board
+     * @param sha256      hash of {@code bitmapCache}, used to deduplicate images when saving
+     */
     public DrawableSticker(Drawable drawable, byte[] bitmapCache, String sha256) {
         this.drawable = drawable;
         this.realBounds = new Rect(0, 0, getWidth(), getHeight());
@@ -36,7 +40,9 @@ public class DrawableSticker extends Sticker {
     public DrawableSticker(DrawableSticker other) {
         super(other);
         this.drawable = other.drawable.getConstantState().newDrawable().mutate();
-        cacheBitmap();
+        // Same image: share the encoded bytes rather than re-encoding them.
+        this.bitmapCache = other.bitmapCache;
+        this.sha256 = other.sha256;
     }
 
     public boolean isCropped() {

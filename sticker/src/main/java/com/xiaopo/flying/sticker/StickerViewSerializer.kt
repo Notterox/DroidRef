@@ -66,15 +66,22 @@ class StickerViewSerializer {
     data class StickerMetadata(val bitmap: ByteArray, val instances: MutableList<Entry>)
     data class Board(val version: Int, val date: Long, val canvasMatrix: Matrix, val stickers: Map<String, StickerMetadata>)
 
-    private fun serializeViewModel(viewModel: StickerViewModel): Board {
-        val dedup: MutableMap<String, StickerMetadata> = mutableMapOf()
+    /** A board read from a file, with its images decoded, ready for [applyBoard]. */
+    class LoadedBoard(val canvasMatrix: Matrix, val stickers: List<DrawableSticker>)
+
+    /**
+     * Captures the board's current state. Call on the main thread; the result can then be
+     * written with [write] on a background thread, since it shares no mutable state.
+     */
+    fun snapshot(viewModel: StickerViewModel): Board {
+        val dedup: MutableMap<String, StickerMetadata> = LinkedHashMap()
 
         viewModel.stickers.value!!.forEach {
             val drawableSticker = it as DrawableSticker
             val entry = Entry(
-                drawableSticker.getRealBounds(),
-                drawableSticker.matrix,
-                drawableSticker.croppedBounds,
+                Rect(drawableSticker.getRealBounds()),
+                Matrix(drawableSticker.matrix),
+                RectF(drawableSticker.croppedBounds),
                 drawableSticker.isFlippedHorizontally,
                 drawableSticker.isFlippedVertically
             )
@@ -83,38 +90,48 @@ class StickerViewSerializer {
                 { StickerMetadata(drawableSticker.bitmapCache, mutableListOf()) }).instances.add(entry)
         }
 
-        return Board(SERIAL_VERSION, System.currentTimeMillis(), viewModel.canvasMatrix.value!!.getMatrix(), dedup)
+        return Board(SERIAL_VERSION, System.currentTimeMillis(), Matrix(viewModel.canvasMatrix.value!!.getMatrix()), dedup)
     }
 
-    private fun deserializeViewModel(
-        viewModel: StickerViewModel,
-        board: Board,
-        resources: Resources
-    ) {
-        viewModel.removeAllStickers()
-        board.stickers.flatMapTo(viewModel.stickers.value!!) { (sha, metadata) ->
-            metadata.instances.mapNotNull { entry ->
-                BitmapFactory.decodeByteArray(metadata.bitmap, 0, metadata.bitmap.size)?.let { bitmap ->
-                    val drawable = BitmapDrawable(resources, bitmap)
-                    val sticker = DrawableSticker(drawable, metadata.bitmap, sha)
-                    sticker.realBounds = entry.bounds
-                    sticker.croppedBounds = entry.cropBounds
-                    sticker.setMatrix(entry.matrix)
-                    sticker.isFlippedHorizontally = entry.flipHorizontal
-                    sticker.isFlippedVertically = entry.flipVertical
-                    sticker
-                }
+    /**
+     * Builds stickers for [board], decoding each distinct image once. Slow for big boards:
+     * call on a background thread.
+     */
+    fun decode(board: Board, resources: Resources): LoadedBoard {
+        val stickers = board.stickers.flatMap { (sha, metadata) ->
+            // Every instance of an image shares its size; decode at that size so the drawable,
+            // bounds and crop all agree, whatever limits were in force when it was saved.
+            val bounds = metadata.instances.firstOrNull()?.bounds ?: return@flatMap emptyList()
+            val bitmap = ImageCodec.decode(metadata.bitmap, ImageCodec.Size(bounds.width(), bounds.height()))
+                ?: return@flatMap emptyList()
+            metadata.instances.map { entry ->
+                val sticker = DrawableSticker(BitmapDrawable(resources, bitmap), metadata.bitmap, sha)
+                sticker.realBounds = entry.bounds
+                sticker.croppedBounds = entry.cropBounds
+                sticker.setMatrix(entry.matrix)
+                sticker.isFlippedHorizontally = entry.flipHorizontal
+                sticker.isFlippedVertically = entry.flipVertical
+                sticker
             }
         }
+        return LoadedBoard(board.canvasMatrix, stickers)
+    }
 
-        viewModel.canvasMatrix.value!!.setMatrix(board.canvasMatrix)
+    /** Replaces the board's contents with [loaded]. Call on the main thread. */
+    fun applyBoard(viewModel: StickerViewModel, loaded: LoadedBoard) {
+        viewModel.removeAllStickers()
+        viewModel.stickers.value!!.addAll(loaded.stickers)
+
+        viewModel.canvasMatrix.value!!.setMatrix(loaded.canvasMatrix)
         viewModel.canvasMatrix.value!!.notifyChange()
         viewModel.updateCanvasMatrix()
     }
 
-    fun serialize(viewModel: StickerViewModel, file: File) {
-        val board = serializeViewModel(viewModel)
+    /** Saves the board. Main-thread convenience for [snapshot] + [write]. */
+    fun serialize(viewModel: StickerViewModel, file: File) = write(snapshot(viewModel), file)
 
+    /** Writes [board] to [file]. Safe to call on a background thread. */
+    fun write(board: Board, file: File) {
         // Why isn't there a maintained binary serialization library for Android? MoshiPack is
         // several Kotlin versions out of date, and Moshi is way too slow because it's JSON.
         MessagePack.newDefaultPacker(BufferedOutputStream(FileOutputStream(file)))
@@ -139,14 +156,20 @@ class StickerViewSerializer {
             }
     }
 
-    fun deserialize(viewModel: StickerViewModel, inputStream: InputStream, resources: Resources) {
-        val unpacked = MessagePack.newDefaultUnpacker(inputStream)
+    /** Loads a board. Main-thread convenience for [read] + [decode] + [applyBoard]. */
+    fun deserialize(viewModel: StickerViewModel, inputStream: InputStream, resources: Resources) =
+        applyBoard(viewModel, decode(read(inputStream), resources))
+
+    /** Parses a board file. Safe to call on a background thread. */
+    fun read(inputStream: InputStream): Board {
+        return MessagePack.newDefaultUnpacker(inputStream)
             .use { u ->
                 val version = u.unpackInt()
                 val date = u.unpackLong()
                 val canvasMatrix = u.unpackMatrix()
                 val stickerCount = u.unpackArrayHeader()
-                val stickers: HashMap<String, StickerMetadata> = HashMap()
+                // Keep file order: it's the stacking order the board was saved with.
+                val stickers: LinkedHashMap<String, StickerMetadata> = LinkedHashMap()
                 (0 until stickerCount).forEach{
                     val sha = u.unpackString()
                     val bitmapSize = u.unpackBinaryHeader()
@@ -165,8 +188,6 @@ class StickerViewSerializer {
                 }
                 Board(version, date, canvasMatrix, stickers)
             }
-
-        deserializeViewModel(viewModel, unpacked, resources)
     }
 
     companion object {

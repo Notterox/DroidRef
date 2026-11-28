@@ -6,33 +6,31 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
-import android.os.AsyncTask
 import android.os.Bundle
 import android.os.Environment
 import android.os.Parcelable
 import android.provider.OpenableColumns
 import android.text.InputType
-import android.util.Patterns
 import android.view.View
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.rotationMatrix
 import androidx.databinding.DataBindingUtil
 import androidx.lifecycle.ViewModelProvider
-import com.github.kittinunf.fuel.core.FuelManager
-import com.github.kittinunf.fuel.core.Headers
+import androidx.lifecycle.lifecycleScope
 import com.xiaopo.flying.sticker.*
 import com.xiaopo.flying.sticker.StickerView.OnStickerOperationListener
 import com.xiaopo.flying.sticker.iconEvents.DeleteIconEvent
 import com.xiaopo.flying.sticker.iconEvents.FlipHorizontallyEvent
 import com.xiaopo.flying.sticker.iconEvents.FlipVerticallyEvent
 import com.xiaopo.flying.sticker.iconEvents.ZoomIconEvent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import xyz.ruin.droidref.databinding.ActivityMainBinding
 import java.io.File
@@ -99,22 +97,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun isValidUrl(text: String) = Patterns.WEB_URL.matcher(text).matches()
-
     private fun handleSendLink(intent: Intent) {
-        requestPermission(Manifest.permission.INTERNET)
-        requestPermission(Manifest.permission.ACCESS_NETWORK_STATE)
-
-        if (hasPermission(Manifest.permission.INTERNET)
-            && hasPermission(Manifest.permission.ACCESS_NETWORK_STATE))
-         {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)!!
-            if (!isValidUrl(text)) {
-                Toast.makeText(this, "Invalid link", Toast.LENGTH_LONG).show()
-            }
-
-            FetchImageFromLinkTask(text, this).execute()
+        // Apps often share "Some title https://…", so look for a link anywhere in the text.
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val url = LinkUrls.extractUrls(text).firstOrNull()
+        if (url == null) {
+            Toast.makeText(this, "No link found in the shared text", Toast.LENGTH_LONG).show()
+            return
         }
+        addImageFromUrl(url)
+    }
+
+    private fun addImageFromUrl(url: String) {
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                val fetched = withContext(Dispatchers.IO) {
+                    ImageFetcher { ImageCodec.readSize(it) != null }.fetch(url)
+                }
+                Timber.i("Downloaded %d bytes from %s", fetched.bytes.size, fetched.url)
+                addImage(fetched.bytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Couldn't add image from %s", url)
+                Toast.makeText(this@MainActivity, "Couldn't add image: ${describe(e)}", Toast.LENGTH_LONG).show()
+            } finally {
+                showProgress(false)
+            }
+        }
+    }
+
+    /** A short, user-facing reason for a failed image load. */
+    private fun describe(e: Exception): String = when (e) {
+        is ImageFetcher.FetchException -> e.message.orEmpty()
+        is java.net.UnknownHostException -> "no connection, or the site doesn't exist"
+        is java.net.SocketTimeoutException -> "the site took too long to answer"
+        is java.io.FileNotFoundException, is SecurityException -> "the file isn't available"
+        is IOException -> e.message?.takeIf { it.length < 60 } ?: "read error"
+        else -> "unexpected error"
+    }
+
+    private var loadsInProgress = 0
+
+    private fun showProgress(loading: Boolean) {
+        loadsInProgress = maxOf(0, loadsInProgress + if (loading) 1 else -1)
+        binding.progressBarHolder.visibility = if (loadsInProgress > 0) View.VISIBLE else View.GONE
     }
 
     private fun setupIcons() {
@@ -207,15 +235,24 @@ class MainActivity : AppCompatActivity() {
         if (hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
             val saveDir = getSaveDirectory()
             val file = File(saveDir, fileName)
+            val serializer = StickerViewSerializer()
+            val board = serializer.snapshot(stickerViewModel)
 
-            try {
-                saveDir.mkdirs()
-                StickerViewSerializer().serialize(stickerViewModel, file)
-                stickerViewModel.currentFileName = fileName
-                Toast.makeText(this, "Saved to $file", Toast.LENGTH_SHORT).show()
-            } catch (e: IOException) {
-                Timber.e(e, "Error writing %s", file)
-                Toast.makeText(this, "Error writing $file", Toast.LENGTH_LONG).show()
+            lifecycleScope.launch {
+                showProgress(true)
+                try {
+                    withContext(Dispatchers.IO) {
+                        saveDir.mkdirs()
+                        serializer.write(board, file)
+                    }
+                    stickerViewModel.currentFileName = fileName
+                    Toast.makeText(this@MainActivity, "Saved to $file", Toast.LENGTH_SHORT).show()
+                } catch (e: IOException) {
+                    Timber.e(e, "Error writing %s", file)
+                    Toast.makeText(this@MainActivity, "Error writing $file", Toast.LENGTH_LONG).show()
+                } finally {
+                    showProgress(false)
+                }
             }
         }
     }
@@ -268,17 +305,26 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        try {
-            val stream = contentResolver.openInputStream(file)!!
-            StickerViewSerializer().deserialize(stickerViewModel, stream, resources)
-            //Toast.makeText(this, "Loaded $fileName", Toast.LENGTH_SHORT).show()
-            stickerViewModel.currentFileName = fileName
-            stickerViewModel.isLocked.value = true
-        } catch (e: IOException) {
-            // Unable to create file, likely because external storage is
-            // not currently mounted.
-            Timber.e(e, "Error writing %s", file)
-            Toast.makeText(this, "Error reading $file", Toast.LENGTH_LONG).show()
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                val serializer = StickerViewSerializer()
+                val loaded = withContext(Dispatchers.IO) {
+                    val stream = contentResolver.openInputStream(file) ?: throw IOException("Can't open $file")
+                    serializer.decode(stream.use { serializer.read(it) }, resources)
+                }
+                serializer.applyBoard(stickerViewModel, loaded)
+                stickerViewModel.currentFileName = fileName
+                stickerViewModel.isLocked.value = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // IOException for unreadable files; msgpack exceptions for corrupt ones.
+                Timber.e(e, "Error reading %s", file)
+                Toast.makeText(this@MainActivity, "Error reading $fileName", Toast.LENGTH_LONG).show()
+            } finally {
+                showProgress(false)
+            }
         }
     }
 
@@ -303,51 +349,48 @@ class MainActivity : AppCompatActivity() {
         startActivityForResult(Intent.createChooser(intent, "Select Image"), INTENT_PICK_IMAGE)
     }
 
-    private fun doAddSticker(file: Uri) {
-        val imageStream = contentResolver.openInputStream(file)
-        val bitmap = BitmapFactory.decodeStream(imageStream)
-        doAddSticker(bitmap)
+    /** Adds the image at [uri] (from a share or the picker). Errors are reported, never thrown. */
+    private fun doAddSticker(uri: Uri) {
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                val bytes = withContext(Dispatchers.IO) {
+                    val stream = contentResolver.openInputStream(uri) ?: throw IOException("No data")
+                    stream.use { ImageFetcher.readUpTo(it, ImageFetcher.MAX_IMAGE_BYTES) }
+                }
+                addImage(bytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // e.g. FileNotFoundException/SecurityException for a URI we can't read.
+                Timber.w(e, "Couldn't open image %s", uri)
+                Toast.makeText(this@MainActivity, "Couldn't open image: ${describe(e)}", Toast.LENGTH_LONG).show()
+            } finally {
+                showProgress(false)
+            }
+        }
     }
 
-    private fun doAddSticker(bitmap: Bitmap?) {
-        if (bitmap == null) {
-            Toast.makeText(this, "Could not decode image", Toast.LENGTH_SHORT).show()
-        } else {
-            // Resize absurdly large images
-            val totalSize = bitmap.width * bitmap.height
-            val newBitmap = if (totalSize > MAX_SIZE_PIXELS) {
-                val scaleFactor: Float = MAX_SIZE_PIXELS.toFloat() / totalSize.toFloat()
-                val scaled = Bitmap.createScaledBitmap(
-                    bitmap,
-                    (bitmap.width * scaleFactor).toInt(),
-                    (bitmap.height * scaleFactor).toInt(),
-                    false
-                )
-                Timber.w(
-                    "Scaled huge bitmap, memory savings: %dMB",
-                    (bitmap.allocationByteCount - scaled.allocationByteCount) / (1024 * 1024)
-                )
-                scaled
-            } else {
-                bitmap
-            }
-
-            val drawable = BitmapDrawable(resources, newBitmap)
-            stickerViewModel.addSticker(DrawableSticker(drawable))
+    /**
+     * Adds an image from its encoded bytes, which are kept as-is and saved with the board.
+     * It's shown at full resolution unless that exceeds [ImageCodec.MAX_SIDE]/[ImageCodec.MAX_PIXELS].
+     */
+    private suspend fun addImage(bytes: ByteArray) {
+        val (bitmap, sha) = withContext(Dispatchers.Default) {
+            val size = ImageCodec.readSize(bytes) ?: throw IOException("Not a supported image")
+            val shown = ImageCodec.displaySize(size)
+            val bitmap = ImageCodec.decode(bytes, shown) ?: throw IOException("Couldn't decode image")
+            Timber.i("Adding %dx%d image, shown at %dx%d", size.width, size.height, bitmap.width, bitmap.height)
+            bitmap to StickerViewSerializer.sha256(bytes)
         }
+        stickerViewModel.addSticker(DrawableSticker(BitmapDrawable(resources, bitmap), bytes, sha))
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (resultCode == Activity.RESULT_OK) {
             when (requestCode) {
-                INTENT_PICK_IMAGE -> {
-                    val selectedImage = data!!.data!!
-                    doAddSticker(selectedImage)
-                }
-                INTENT_PICK_SAVED_FILE -> {
-                    val selectedFile = data!!.data!!
-                    doLoad(selectedFile)
-                }
+                INTENT_PICK_IMAGE -> data?.data?.let(::doAddSticker)
+                INTENT_PICK_SAVED_FILE -> data?.data?.let(::doLoad)
             }
         }
         super.onActivityResult(requestCode, resultCode, data)
@@ -453,64 +496,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal class FetchImageFromLinkTask(val text: String, val context: MainActivity) :
-        AsyncTask<Void, Void, Void>() {
-        override fun onPreExecute() {
-            super.onPreExecute()
-            context.binding.progressBarHolder.visibility = View.VISIBLE
-        }
-
-        override fun doInBackground(vararg params: Void?): Void? {
-            try {
-                val fuel = FuelManager()
-                fuel.baseHeaders =
-                    mapOf(Headers.USER_AGENT to "Mozilla/5.0 (X11; Linux x86_64; rv:76.0) Gecko/20100101 Firefox/76.0")
-
-                fuel.head(text).response { _, head, result ->
-                    result.fold({
-                        val contentType = head.headers[Headers.CONTENT_TYPE]
-                        if (!contentType.any { it.startsWith("image/") }) {
-                            Toast.makeText(context, "Link is not an image", Toast.LENGTH_LONG)
-                                .show()
-                            context.binding.progressBarHolder.visibility = View.GONE
-                            return@response
-                        }
-
-                        fuel.get(text)
-                            .response { _, _, body ->
-                                body.fold({
-                                    val bitmap = BitmapFactory.decodeByteArray(it, 0, it.size)
-                                    context.doAddSticker(bitmap)
-                                    context.binding.progressBarHolder.visibility =
-                                        View.GONE
-                                }, {
-                                    Toast.makeText(
-                                        context,
-                                        "Failed to download image: $it",
-                                        Toast.LENGTH_LONG
-                                    )
-                                        .show()
-                                    context.binding.progressBarHolder.visibility =
-                                        View.GONE
-                                    Timber.e(it)
-                                })
-                            }
-                    }, {
-                        context.binding.progressBarHolder.visibility = View.GONE
-                        Toast.makeText(context, "Failed to download image", Toast.LENGTH_LONG)
-                            .show()
-                        Timber.e(it)
-                    })
-                }
-            } catch (e: Exception) {
-                Timber.e(e)
-                Toast.makeText(context, "Invalid link", Toast.LENGTH_LONG).show()
-                context.binding.progressBarHolder.visibility = View.GONE
-            }
-            return null
-        }
-    }
-
     internal class MyStickerOperationListener(private val binding: ActivityMainBinding) :
         OnStickerOperationListener {
         override fun onStickerAdded(sticker: Sticker, direction: Int) {
@@ -561,7 +546,5 @@ class MainActivity : AppCompatActivity() {
 
         const val INTENT_PICK_IMAGE = 1
         const val INTENT_PICK_SAVED_FILE = 2
-
-        const val MAX_SIZE_PIXELS = 2000 * 2000
     }
 }
