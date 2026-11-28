@@ -32,10 +32,13 @@ object ImageCodec {
     }
 
     /** The size an image of [source] size is shown at: unchanged, or scaled down to fit the limits. */
-    fun displaySize(source: Size): Size {
+    fun displaySize(source: Size): Size = fitWithin(source, MAX_SIDE, MAX_PIXELS.toLong())
+
+    /** [source], scaled down (never up) to at most [maxSide] per side and [maxPixels] in total. */
+    fun fitWithin(source: Size, maxSide: Int, maxPixels: Long): Size {
         val w = source.width.toDouble()
         val h = source.height.toDouble()
-        val scale = min(1.0, min(MAX_SIDE / max(w, h), sqrt(MAX_PIXELS / (w * h))))
+        val scale = min(1.0, min(maxSide / max(w, h), sqrt(maxPixels / (w * h))))
         return Size(max(1, (w * scale).roundToInt()), max(1, (h * scale).roundToInt()))
     }
 

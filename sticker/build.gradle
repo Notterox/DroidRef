@@ -51,6 +51,16 @@ dependencies {
     implementation("com.jakewharton.timber:timber:4.7.1") {
         exclude group: 'org.jetbrains'
     }
+
+    testImplementation 'junit:junit:4.13.2'
+    // Lets the PureRef 2.x reader (SQLite-based) run in JVM unit tests.
+    testImplementation 'org.xerial:sqlite-jdbc:3.54.1.0'
+}
+
+tasks.withType(Test).configureEach {
+    // Optional: folder with real PureRef files (v1/, v2/) for PureRefFixturesTest.
+    def fixtures = System.getenv('PUR_FIXTURES')
+    if (fixtures) systemProperty 'pur.fixtures', fixtures
 }
 
 tasks.withType(Javadoc).configureEach {

@@ -27,6 +27,8 @@ import com.xiaopo.flying.sticker.iconEvents.DeleteIconEvent
 import com.xiaopo.flying.sticker.iconEvents.FlipHorizontallyEvent
 import com.xiaopo.flying.sticker.iconEvents.FlipVerticallyEvent
 import com.xiaopo.flying.sticker.iconEvents.ZoomIconEvent
+import com.xiaopo.flying.sticker.pureref.PurFormatException
+import com.xiaopo.flying.sticker.pureref.PureRefBoards
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -216,6 +218,7 @@ class MainActivity : AppCompatActivity() {
         builder.setNegativeButton(
             "Cancel"
         ) { dialog, which -> dialog.cancel() }
+        builder.setNeutralButton("Export .pur") { _, _ -> exportPureRef(input.text.toString()) }
 
         builder.show()
     }
@@ -295,14 +298,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun doLoad(file: Uri) {
         val fileName = getFileNameOfUri(file)
-        val extension = File(fileName).extension
-        if (extension != SAVE_FILE_EXTENSION) {
-            Toast.makeText(
-                this,
-                "File does not have '.$SAVE_FILE_EXTENSION' extension",
-                Toast.LENGTH_LONG
-            ).show()
-            return
+        when (File(fileName).extension.lowercase(Locale.ROOT)) {
+            SAVE_FILE_EXTENSION -> Unit
+            PUREREF_EXTENSION -> { importPureRef(file, fileName); return }
+            else -> {
+                Toast.makeText(this, "Open a DroidRef (.$SAVE_FILE_EXTENSION) or PureRef (.$PUREREF_EXTENSION) board", Toast.LENGTH_LONG).show()
+                return
+            }
         }
 
         lifecycleScope.launch {
@@ -322,6 +324,74 @@ class MainActivity : AppCompatActivity() {
                 // IOException for unreadable files; msgpack exceptions for corrupt ones.
                 Timber.e(e, "Error reading %s", file)
                 Toast.makeText(this@MainActivity, "Error reading $fileName", Toast.LENGTH_LONG).show()
+            } finally {
+                showProgress(false)
+            }
+        }
+    }
+
+    /** Opens a PureRef board (1.x or 2.x) as a new, unsaved DroidRef board. */
+    private fun importPureRef(file: Uri, fileName: String) {
+        val viewWidth = binding.stickerView.width
+        val viewHeight = binding.stickerView.height
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    val bytes = contentResolver.openInputStream(file)?.use { ImageFetcher.readUpTo(it, MAX_BOARD_BYTES) }
+                        ?: throw IOException("Can't open $fileName")
+                    PureRefBoards.import(bytes, resources, viewWidth, viewHeight, cacheDir)
+                }
+                StickerViewSerializer().applyBoard(stickerViewModel, imported.board)
+                // Saving writes a DroidRef board, so don't offer to overwrite the .pur.
+                stickerViewModel.currentFileName = null
+                stickerViewModel.isLocked.value = true
+                Toast.makeText(this@MainActivity, importSummary(imported), Toast.LENGTH_LONG).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Error importing %s", fileName)
+                val reason = if (e is PurFormatException) e.message else describe(e)
+                Toast.makeText(this@MainActivity, "Couldn't open $fileName: $reason", Toast.LENGTH_LONG).show()
+            } finally {
+                showProgress(false)
+            }
+        }
+    }
+
+    private fun importSummary(imported: PureRefBoards.Import): String {
+        val scene = imported.scene
+        val shown = imported.board.stickers.size
+        val skipped = listOfNotNull(
+            scene.skippedNotes.takeIf { it > 0 }?.let { "$it note" + if (it > 1) "s" else "" },
+            scene.skippedLinked.takeIf { it > 0 }?.let { "$it linked image" + if (it > 1) "s" else "" },
+            (scene.skippedOther + scene.images.size - shown).takeIf { it > 0 }?.let { "$it other item" + if (it > 1) "s" else "" }
+        )
+        return "Opened PureRef ${scene.formatVersion} board: $shown image" + (if (shown == 1) "" else "s") +
+            if (skipped.isEmpty()) "" else " (not supported, left out: ${skipped.joinToString()})"
+    }
+
+    /** Saves the board as a PureRef scene in the save folder. */
+    private fun exportPureRef(fileName: String) {
+        requestPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (!hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) return
+
+        val saveDir = getSaveDirectory()
+        val file = File(saveDir, File(fileName).nameWithoutExtension + "." + PUREREF_EXTENSION)
+        val items = PureRefBoards.snapshot(stickerViewModel)
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                withContext(Dispatchers.IO) {
+                    saveDir.mkdirs()
+                    file.outputStream().buffered().use { PureRefBoards.write(items, it) }
+                }
+                Toast.makeText(this@MainActivity, "Exported to $file", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Error exporting %s", file)
+                Toast.makeText(this@MainActivity, "Couldn't export: ${describe(e)}", Toast.LENGTH_LONG).show()
             } finally {
                 showProgress(false)
             }
@@ -543,6 +613,8 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val PERM_RQST_CODE = 110
         const val SAVE_FILE_EXTENSION: String = "ref"
+        const val PUREREF_EXTENSION: String = "pur"
+        const val MAX_BOARD_BYTES = 256L * 1024 * 1024
 
         const val INTENT_PICK_IMAGE = 1
         const val INTENT_PICK_SAVED_FILE = 2
