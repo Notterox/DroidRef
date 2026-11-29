@@ -129,8 +129,24 @@ public class StickerView extends FrameLayout {
         this(context, attrs, 0);
     }
 
+    /** Redraws when a sharper level of an image has been decoded. */
+    private final Runnable onLevelLoaded = this::postInvalidateOnAnimation;
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        ImageLevels.INSTANCE.addListener(onLevelLoaded);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        ImageLevels.INSTANCE.removeListener(onLevelLoaded);
+        super.onDetachedFromWindow();
+    }
+
     public StickerView(Context context, AttributeSet attrs, int defStyleAttr) {
         super(context, attrs, defStyleAttr);
+        if (!isInEditMode()) ImageLevels.INSTANCE.configure(context);
         TypedArray a = null;
         try {
             a = context.obtainStyledAttributes(attrs, R.styleable.StickerView);
@@ -249,6 +265,7 @@ public class StickerView extends FrameLayout {
 
     @Override
     protected void dispatchDraw(Canvas canvas) {
+        ImageLevels.INSTANCE.nextFrame();
         drawDotGrid(canvas);
         super.dispatchDraw(canvas);
         drawStickers(canvas);

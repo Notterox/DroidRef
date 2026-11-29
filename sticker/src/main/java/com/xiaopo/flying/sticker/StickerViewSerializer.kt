@@ -81,6 +81,23 @@ fun MessageUnpacker.unpackStrokes(): List<Stroke> = (0 until this.unpackArrayHea
     Stroke(FloatArray(bytes.size / 4) { buf.float }, color, size, opacity, brush)
 }
 
+/**
+ * [transform] applied to every item, a few at a time on background threads; results keep the
+ * input's order. For decoding a board's images, where each takes a while.
+ */
+fun <T, R> List<T>.parallelMap(transform: (T) -> R): List<R> {
+    if (size < 2) return map(transform)
+    val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+    val pool = java.util.concurrent.Executors.newFixedThreadPool(threads)
+    try {
+        return map { item -> pool.submit<R> { transform(item) } }.map { it.get() }
+    } catch (e: java.util.concurrent.ExecutionException) {
+        throw e.cause ?: e
+    } finally {
+        pool.shutdown()
+    }
+}
+
 class StickerViewSerializer {
     /**
      * One placement of an image.
@@ -151,18 +168,19 @@ class StickerViewSerializer {
     }
 
     /**
-     * Builds stickers for [board], decoding each distinct image once. Slow for big boards:
-     * call on a background thread.
+     * Builds stickers for [board], reading each distinct image once (only its preview is
+     * decoded; see [BoardImage]). Slow for big boards: call on a background thread.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun decode(board: Board, resources: Resources): LoadedBoard {
-        val stickers = board.stickers.flatMap { (sha, metadata) ->
-            // Every instance of an image shares its size; decode at that size so the drawable,
+        val stickers = board.stickers.entries.toList().parallelMap { (sha, metadata) ->
+            // Every instance of an image shares its size; show it at that size so the bitmap,
             // bounds and crop all agree, whatever limits were in force when it was saved.
-            val bounds = metadata.instances.firstOrNull()?.bounds ?: return@flatMap emptyList()
-            val bitmap = ImageCodec.decode(metadata.bitmap, ImageCodec.Size(bounds.width(), bounds.height()))
-                ?: return@flatMap emptyList()
+            val bounds = metadata.instances.firstOrNull()?.bounds ?: return@parallelMap emptyList()
+            val image = BoardImage.create(metadata.bitmap, sha, ImageCodec.Size(bounds.width(), bounds.height()))
+                ?: return@parallelMap emptyList()
             metadata.instances.map { entry ->
-                val sticker = DrawableSticker(BitmapDrawable(resources, bitmap), metadata.bitmap, sha)
+                val sticker = DrawableSticker(image)
                 sticker.realBounds = entry.bounds
                 sticker.croppedBounds = entry.cropBounds
                 sticker.setMatrix(entry.matrix)
@@ -171,7 +189,7 @@ class StickerViewSerializer {
                 sticker.ink.addAll(entry.ink)
                 entry.z to sticker
             }
-        }.sortedBy { it.first }.map { it.second }
+        }.flatten().sortedBy { it.first }.map { it.second }
         return LoadedBoard(board.canvasMatrix, stickers, board.boardInk, board.name)
     }
 

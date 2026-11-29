@@ -462,14 +462,13 @@ class MainActivity : AppCompatActivity() {
      * It's shown at full resolution unless that exceeds [ImageCodec.MAX_SIDE]/[ImageCodec.MAX_PIXELS].
      */
     private suspend fun addImage(bytes: ByteArray, cascade: Int = 0) {
-        val (bitmap, sha) = withContext(Dispatchers.Default) {
+        val image = withContext(Dispatchers.Default) {
             val size = ImageCodec.readSize(bytes) ?: throw IOException("Not a supported image")
             val shown = ImageCodec.displaySize(size)
-            val bitmap = ImageCodec.decode(bytes, shown) ?: throw IOException("Couldn't decode image")
-            Timber.i("Adding %dx%d image, shown at %dx%d", size.width, size.height, bitmap.width, bitmap.height)
-            bitmap to StickerViewSerializer.sha256(bytes)
+            Timber.i("Adding %dx%d image, shown at %dx%d", size.width, size.height, shown.width, shown.height)
+            BoardImage.create(bytes, StickerViewSerializer.sha256(bytes), shown) ?: throw IOException("Couldn't decode image")
         }
-        val sticker = DrawableSticker(BitmapDrawable(resources, bitmap), bytes, sha)
+        val sticker = DrawableSticker(image)
         stickerViewModel.addSticker(sticker)
         if (cascade > 0) {
             // Several images at once: fan them out so they don't hide each other.
@@ -611,7 +610,7 @@ class MainActivity : AppCompatActivity() {
         for (s in stickers) {
             val saved = Matrix(s.canvasMatrix)
             s.setCanvasMatrix(toImage)
-            s.draw(canvas)
+            if (s is DrawableSticker) s.drawSharp(canvas) else s.draw(canvas)
             if (vm.showInk.value == true) InkRenderer.draw(canvas, s.ink, s.finalMatrix, s.croppedBounds)
             s.setCanvasMatrix(saved)
         }

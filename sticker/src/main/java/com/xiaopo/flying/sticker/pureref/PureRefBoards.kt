@@ -7,9 +7,10 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.drawable.BitmapDrawable
+import com.xiaopo.flying.sticker.BoardImage
 import com.xiaopo.flying.sticker.DrawableSticker
 import com.xiaopo.flying.sticker.ImageCodec
+import com.xiaopo.flying.sticker.parallelMap
 import com.xiaopo.flying.sticker.StickerFit
 import com.xiaopo.flying.sticker.StickerViewModel
 import com.xiaopo.flying.sticker.StickerViewSerializer
@@ -42,7 +43,11 @@ object PureRefBoards {
         val scene = if (PureRefFiles.isVersion2(version)) read2(bytes, version, cacheDir)
         else PurLegacy.read(bytes) { data -> ImageCodec.readSize(data)?.let { it.width to it.height } }
 
-        val stickers = scene.images.mapNotNull { toSticker(it, resources) }
+        // Placements of the same image share one BoardImage, so it's decoded once.
+        val images = scene.images.map { it.data }.distinct().parallelMap { data ->
+            data to ImageCodec.readSize(data)?.let { BoardImage.create(data, StickerViewSerializer.sha256(data), ImageCodec.displaySize(it)) }
+        }.toMap(java.util.IdentityHashMap())
+        val stickers = scene.images.mapNotNull { toSticker(it, images[it.data] ?: return@mapNotNull null) }
         return Import(StickerViewSerializer.LoadedBoard(StickerFit.matrixFor(stickers, viewWidth, viewHeight), stickers), scene)
     }
 
@@ -80,19 +85,13 @@ object PureRefBoards {
         }
     }
 
-    private fun toSticker(image: PurImage, resources: Resources): DrawableSticker? {
-        val upright = ImageCodec.readSize(image.data) ?: return null
-        val shown = ImageCodec.displaySize(upright)
-        val bitmap = ImageCodec.decode(image.data, shown) ?: return null
-
-        // Sticker coordinates are shown-bitmap pixels; PureRef's are the image's own pixels.
+    private fun toSticker(image: PurImage, shown: BoardImage): DrawableSticker {
+        // Sticker coordinates are shown-size pixels; PureRef's are the image's own pixels.
         val kx = image.width.toDouble() / shown.width
         val ky = image.height.toDouble() / shown.height
         val t = image.pixelToWorld.after(QtTransform.scale(kx, ky))
 
-        val sticker = DrawableSticker(
-            BitmapDrawable(resources, bitmap), image.data, StickerViewSerializer.sha256(image.data)
-        )
+        val sticker = DrawableSticker(shown)
         sticker.croppedBounds = image.crop?.let {
             RectF((it.left / kx).toFloat(), (it.top / ky).toFloat(), (it.right / kx).toFloat(), (it.bottom / ky).toFloat())
         } ?: RectF(sticker.realBounds)
