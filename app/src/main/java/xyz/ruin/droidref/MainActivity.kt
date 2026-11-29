@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,6 +15,8 @@ import android.graphics.Matrix
 import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.GradientDrawable
+import android.view.DragEvent
 import android.provider.MediaStore
 import android.view.MotionEvent
 import android.net.Uri
@@ -69,7 +72,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        Timber.plant(Timber.DebugTree())
+        if (Timber.treeCount() == 0) Timber.plant(Timber.DebugTree())
         super.onCreate(savedInstanceState)
         binding = DataBindingUtil.setContentView(this, R.layout.activity_main)
 
@@ -86,6 +89,7 @@ class MainActivity : AppCompatActivity() {
 
         chrome = BoardChrome(this, binding.root, stickerViewModel, binding.stickerView, host)
         chrome.setup()
+        setupDragAndDrop()
 
         handleIntent(intent)
         intent.type = null // Don't run again if rotated/etc.
@@ -530,6 +534,72 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "The clipboard is empty", Toast.LENGTH_SHORT).show()
             return
         }
+        if (addFromClip(clip, at) == 0) Toast.makeText(this, "No images or image links on the clipboard", Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * Drops from other apps (split screen, freeform windows, desktop mode): images and image
+     * links land where they're dropped; a DroidRef or PureRef board file opens.
+     */
+    private fun setupDragAndDrop() {
+        val board = binding.stickerView
+        val highlight = GradientDrawable().apply {
+            setStroke((3 * resources.displayMetrics.density).toInt(), ContextCompat.getColor(this@MainActivity, R.color.accent))
+            setColor(ContextCompat.getColor(this@MainActivity, R.color.accent_softer))
+        }
+        board.setOnDragListener { _, event ->
+            when (event.action) {
+                // Anything may hold an image (files often come as application/octet-stream);
+                // what can't be used is reported on drop.
+                DragEvent.ACTION_DRAG_STARTED -> event.clipDescription != null
+                DragEvent.ACTION_DRAG_ENTERED -> board.foreground = highlight
+                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> board.foreground = null
+                DragEvent.ACTION_DROP -> {
+                    board.foreground = null
+                    onDrop(event)
+                }
+            }
+            true
+        }
+    }
+
+    private fun onDrop(event: DragEvent) {
+        val clip = event.clipData ?: return
+        // Grants read access to content from other apps until this activity is destroyed.
+        requestDragAndDropPermissions(event)
+        val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+        val boardFile = uris.firstOrNull { uri ->
+            val ext = runCatching { File(getFileNameOfUri(uri)).extension.lowercase(Locale.ROOT) }.getOrNull()
+            ext == SAVE_FILE_EXTENSION || ext == PUREREF_EXTENSION
+        }
+        if (boardFile != null) {
+            confirmOpen(boardFile)
+            return
+        }
+        if (addFromClip(clip, PointF(event.x, event.y)) == 0) {
+            Toast.makeText(this, "Drop images, image links or board files", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Opens a board file, asking first if that would lose unsaved changes. */
+    private fun confirmOpen(file: Uri) {
+        if (!hasUnsavedChanges()) {
+            doLoad(file)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Open ${getFileNameOfUri(file)}?")
+            .setMessage("This board has unsaved changes.")
+            .setPositiveButton("Discard and open") { _, _ -> doLoad(file) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Adds the images and image links in [clip], centred on [at] if given; returns how many. */
+    private fun addFromClip(clip: ClipData, at: PointF?): Int {
+        Timber.i("Adding from %s", clip)
+        // Browsers send a dragged image as the file plus its address as text: take the file only.
+        val hasFiles = (0 until clip.itemCount).any { clip.getItemAt(it).uri != null }
         var added = 0
         for (i in 0 until clip.itemCount) {
             val item = clip.getItemAt(i)
@@ -538,13 +608,14 @@ class MainActivity : AppCompatActivity() {
                 doAddSticker(uri, added++, at)
                 continue
             }
+            if (hasFiles) continue
             val fromHtml = item.htmlText?.let { html ->
                 Regex("""<img[^>]+src\s*=\s*["']([^"']+)""", RegexOption.IGNORE_CASE).findAll(html).map { it.groupValues[1] }.toList()
             }.orEmpty()
             val urls = (fromHtml + LinkUrls.extractUrls(item.text?.toString().orEmpty())).filter { it.startsWith("http") }.distinct()
             for (url in urls) addImageFromUrl(url, added++, at)
         }
-        if (added == 0) Toast.makeText(this, "No images or image links on the clipboard", Toast.LENGTH_SHORT).show()
+        return added
     }
 
     private fun askForLink() {
