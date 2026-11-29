@@ -205,9 +205,15 @@ open class StickerViewModel :
     }
 
 
-    private fun handleCanvasMotion(view: StickerView, event: MotionEvent): Boolean {
-        handlingSticker.value = null
-        currentIcon.value = null
+    /**
+     * Pans/zooms the board. With [keepSelection] false (locked images) the selection is
+     * dropped; otherwise it stays, and a tap selects what's under the finger (see [panBoard]).
+     */
+    private fun handleCanvasMotion(view: StickerView, event: MotionEvent, keepSelection: Boolean = false): Boolean {
+        if (!keepSelection) {
+            handlingSticker.value = null
+            currentIcon.value = null
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!onTouchDownCanvas(event)) {
@@ -304,13 +310,55 @@ open class StickerViewModel :
         return currentMode.value == ActionMode.CANVAS_DRAG || currentMode.value == ActionMode.CANVAS_ZOOM_WITH_TWO_FINGER
     }
 
+    /** What a board-panning gesture started on; a tap (no drag, one finger) selects it. */
+    private var panTapTarget: Sticker? = null
+    private var panIsTap = false
+
+    /**
+     * Arrange mode: only the selected image moves. A finger anywhere else pans the board (two
+     * zoom it), so a board full of images can't be nudged by accident; a tap selects the image
+     * under it, or clears the selection on empty board.
+     */
+    private fun panBoard(view: StickerView, event: MotionEvent): Boolean {
+        val slop = ViewConfiguration.get(view.context).scaledTouchSlop
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> panIsTap = false
+            MotionEvent.ACTION_MOVE ->
+                if (abs(event.x - downX) > slop || abs(event.y - downY) > slop) panIsTap = false
+        }
+        val tapped = event.actionMasked == MotionEvent.ACTION_UP && panIsTap
+        val handled = handleCanvasMotion(view, event, keepSelection = true)
+        if (tapped && isCropActive.value != true) select(panTapTarget)
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            panTapTarget = null
+            panIsTap = false
+        }
+        return handled
+    }
+
+    private fun select(sticker: Sticker?) {
+        handlingSticker.value = sticker
+        currentIcon.value = null
+        if (sticker != null) {
+            if (bringToFrontCurrentSticker.value == true) {
+                stickers.value!!.remove(sticker)
+                stickers.value!!.add(sticker)
+            }
+            stickerOperationListener.onStickerClicked(sticker)
+        }
+        stickerOperationListener.onInvalidateView()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     fun onTouchEvent(view: StickerView, event: MotionEvent): Boolean {
         if (tool.value != Tool.ARRANGE && isCropActive.value != true) {
             return handleInkTouch(view, event)
         }
-        if (isLocked.value == true || isMovingCanvas()) {
+        if (isLocked.value == true) {
             return handleCanvasMotion(view, event)
+        }
+        if (isMovingCanvas()) {
+            return panBoard(view, event)
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -319,9 +367,10 @@ open class StickerViewModel :
                     onStickerAreaTouchListener.onStickerAreaTouch()
                 }
                 if (!onTouchDown(view, event)) {
-                    return if (mustLockToPan.value != true) {
-                        handleCanvasMotion(view, event)
-                    } else false
+                    if (mustLockToPan.value == true) return false
+                    panTapTarget = findHandlingSticker()
+                    panIsTap = true
+                    return panBoard(view, event)
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -334,7 +383,7 @@ open class StickerViewModel :
                 stickerOperationListener.onStickerZoomFinished(handlingSticker.value!!)
                 if (!onTouchDown(view, event)) {
                     return if (mustLockToPan.value != true) {
-                        handleCanvasMotion(view, event)
+                        handleCanvasMotion(view, event, keepSelection = true)
                     } else false
                 }
                 currentMode.value = ActionMode.DRAG
@@ -367,7 +416,12 @@ open class StickerViewModel :
             currentIcon.value!!.onActionDown(view, this, event)
             // Timber.d("current_icon: %s", currentIcon.getDrawableName());
         } else {
-            handlingSticker.value = findHandlingSticker()
+            // Only the selected image can be dragged; elsewhere the finger pans the board.
+            val selected = handlingSticker.value
+            if (selected == null || !isInStickerAreaCropped(selected, downX, downY)) {
+                currentMode.value = ActionMode.NONE
+                return false
+            }
         }
 
        handlingSticker.value?.let {
