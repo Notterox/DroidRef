@@ -3,14 +3,17 @@ package xyz.ruin.droidref
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.PointF
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
@@ -48,7 +51,8 @@ class BoardChrome(
         fun exportPureRef()
         fun exportPng()
         fun pickImages()
-        fun pasteImages()
+        /** Pastes the clipboard's images, centred on [at] (board view coordinates) if given. */
+        fun pasteImages(at: PointF? = null)
         fun addFromLink()
         fun takePhoto()
         fun applyAllCrops()
@@ -119,6 +123,7 @@ class BoardChrome(
         vm.undo.canUndo.observe(owner) { v<View>(R.id.buttonUndo).isEnabled = it }
         vm.undo.canRedo.observe(owner) { v<View>(R.id.buttonRedo).isEnabled = it }
         vm.undo.revision.observe(owner) { refreshTitle() }
+        vm.onEmptyBoardLongPress = { x, y -> showBoardPressMenu(x, y) }
         vm.onStylusSeen = {
             Toast.makeText(activity, "Stylus found: it draws, fingers pan and zoom. Change in Actions › Prefs.", Toast.LENGTH_LONG).show()
             refreshBrushOptions()
@@ -257,6 +262,44 @@ class BoardChrome(
             Toast.makeText(activity, "Tap with four fingers, or the eye, to bring the interface back", Toast.LENGTH_SHORT).show()
         }
         refresh()
+    }
+
+    private var boardPressMenu: PopupWindow? = null
+
+    /** Holding a finger on empty board offers Paste there; the images land under the finger. */
+    private fun showBoardPressMenu(x: Float, y: Float) {
+        boardPressMenu?.dismiss()
+        stickerView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        val at = PointF(x, y)
+        val content = LinearLayout(activity).apply {
+            setBackgroundResource(R.drawable.bg_popover)
+            val pad = (4 * dp).toInt()
+            setPadding(pad, pad, pad, pad)
+            elevation = 6 * dp
+        }
+        val popup = PopupWindow(content, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, false).apply {
+            isOutsideTouchable = true
+            elevation = 6 * dp
+            setBackgroundDrawable(null)
+        }
+        content.addView(TextView(activity, null, 0, R.style.BarTextButton).apply {
+            text = "Paste"
+            setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_paste, 0, 0, 0)
+            compoundDrawablePadding = (8 * dp).toInt()
+            setOnClickListener {
+                popup.dismiss()
+                host.pasteImages(at)
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (44 * dp).toInt()))
+        content.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val loc = IntArray(2).also { stickerView.getLocationOnScreen(it) }
+        val gap = (24 * dp).toInt()
+        val left = (loc[0] + x - content.measuredWidth / 2f).toInt().coerceAtLeast(loc[0])
+        // Above the finger so it stays visible; below it when there's no room at the top.
+        var top = (loc[1] + y).toInt() - content.measuredHeight - gap
+        if (top < loc[1]) top = (loc[1] + y).toInt() + gap
+        popup.showAtLocation(stickerView, Gravity.NO_GRAVITY, left, top)
+        boardPressMenu = popup
     }
 
     private fun showBoardsMenu(anchor: View) {

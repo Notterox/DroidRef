@@ -11,6 +11,7 @@ import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.PointF
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.provider.MediaStore
@@ -61,7 +62,7 @@ class MainActivity : AppCompatActivity() {
         override fun exportPureRef() = askName("Export PureRef board", PUREREF_EXTENSION) { exportPureRef(it) }
         override fun exportPng() = askName("Export PNG", "png") { exportPng(it) }
         override fun pickImages() = addSticker()
-        override fun pasteImages() = this@MainActivity.pasteImages()
+        override fun pasteImages(at: PointF?) = this@MainActivity.pasteImages(at)
         override fun addFromLink() = askForLink()
         override fun takePhoto() = this@MainActivity.takePhoto()
         override fun applyAllCrops() = confirmCropAll()
@@ -134,7 +135,7 @@ class MainActivity : AppCompatActivity() {
         addImageFromUrl(url)
     }
 
-    private fun addImageFromUrl(url: String, cascade: Int = 0) {
+    private fun addImageFromUrl(url: String, cascade: Int = 0, at: PointF? = null) {
         lifecycleScope.launch {
             showProgress(true)
             try {
@@ -142,7 +143,7 @@ class MainActivity : AppCompatActivity() {
                     ImageFetcher { ImageCodec.readSize(it) != null }.fetch(url)
                 }
                 Timber.i("Downloaded %d bytes from %s", fetched.bytes.size, fetched.url)
-                addImage(fetched.bytes, cascade)
+                addImage(fetched.bytes, cascade, at)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -436,7 +437,7 @@ class MainActivity : AppCompatActivity() {
     /** Adds the image at [uri] (from a share or the picker). Errors are reported, never thrown. */
     private fun doAddSticker(uri: Uri) = doAddSticker(uri, 0)
 
-    private fun doAddSticker(uri: Uri, cascade: Int) {
+    private fun doAddSticker(uri: Uri, cascade: Int, at: PointF? = null) {
         lifecycleScope.launch {
             showProgress(true)
             try {
@@ -444,7 +445,7 @@ class MainActivity : AppCompatActivity() {
                     val stream = contentResolver.openInputStream(uri) ?: throw IOException("No data")
                     stream.use { ImageFetcher.readUpTo(it, ImageFetcher.MAX_IMAGE_BYTES) }
                 }
-                addImage(bytes, cascade)
+                addImage(bytes, cascade, at)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -459,9 +460,10 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Adds an image from its encoded bytes, which are kept as-is and saved with the board.
-     * It's shown at full resolution unless that exceeds [ImageCodec.MAX_SIDE]/[ImageCodec.MAX_PIXELS].
+     * It's shown at full resolution unless that exceeds [ImageCodec.MAX_SIDE]/[ImageCodec.MAX_PIXELS],
+     * centred on the board, or on [at] (view coordinates) when given.
      */
-    private suspend fun addImage(bytes: ByteArray, cascade: Int = 0) {
+    private suspend fun addImage(bytes: ByteArray, cascade: Int = 0, at: PointF? = null) {
         val image = withContext(Dispatchers.Default) {
             val size = ImageCodec.readSize(bytes) ?: throw IOException("Not a supported image")
             val shown = ImageCodec.displaySize(size)
@@ -470,6 +472,14 @@ class MainActivity : AppCompatActivity() {
         }
         val sticker = DrawableSticker(image)
         stickerViewModel.addSticker(sticker)
+        if (at != null) {
+            val toWorld = Matrix().also { stickerViewModel.canvasMatrix.value!!.getMatrix().invert(it) }
+            val target = floatArrayOf(at.x, at.y).also { toWorld.mapPoints(it) }
+            val center = sticker.mappedCenterPoint
+            sticker.matrix.postTranslate(target[0] - center.x, target[1] - center.y)
+            sticker.recalcFinalMatrix()
+            binding.stickerView.invalidate()
+        }
         if (cascade > 0) {
             // Several images at once: fan them out so they don't hide each other.
             val step = 32 * resources.displayMetrics.density / stickerViewModel.canvasMatrix.value!!.getMatrix().mapRadius(1f)
@@ -513,8 +523,8 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    /** Adds every image and image link on the clipboard. */
-    private fun pasteImages() {
+    /** Adds every image and image link on the clipboard, centred on [at] (view coordinates) if given. */
+    private fun pasteImages(at: PointF? = null) {
         val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
         if (clip == null || clip.itemCount == 0) {
             Toast.makeText(this, "The clipboard is empty", Toast.LENGTH_SHORT).show()
@@ -525,14 +535,14 @@ class MainActivity : AppCompatActivity() {
             val item = clip.getItemAt(i)
             val uri = item.uri
             if (uri != null) {
-                doAddSticker(uri, added++)
+                doAddSticker(uri, added++, at)
                 continue
             }
             val fromHtml = item.htmlText?.let { html ->
                 Regex("""<img[^>]+src\s*=\s*["']([^"']+)""", RegexOption.IGNORE_CASE).findAll(html).map { it.groupValues[1] }.toList()
             }.orEmpty()
             val urls = (fromHtml + LinkUrls.extractUrls(item.text?.toString().orEmpty())).filter { it.startsWith("http") }.distinct()
-            for (url in urls) addImageFromUrl(url, added++)
+            for (url in urls) addImageFromUrl(url, added++, at)
         }
         if (added == 0) Toast.makeText(this, "No images or image links on the clipboard", Toast.LENGTH_SHORT).show()
     }

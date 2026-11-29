@@ -20,7 +20,7 @@ import kotlin.math.pow
  * @param flat square ends and constant width (markers)
  */
 enum class Brush(val label: String, val minWidth: Float, val pressureGamma: Float, val alpha: Float, val flat: Boolean = false) {
-    GRAPHITE("Graphite", 0.35f, 1.0f, 0.9f),
+    GRAPHITE("Graphite", 0.35f, 1.0f, 1f),
     SOFT_PENCIL("Soft pencil", 0.5f, 0.8f, 0.7f),
     LINER("Liner", 1f, 0f, 1f),
     CHARCOAL("Charcoal", 0.3f, 1.2f, 0.8f),

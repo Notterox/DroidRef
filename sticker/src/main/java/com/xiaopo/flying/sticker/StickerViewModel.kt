@@ -315,6 +315,19 @@ open class StickerViewModel :
     private var panIsTap = false
 
     /**
+     * Called with the view coordinates of a finger held still on empty board (Arrange mode).
+     * The press stops counting as a tap, so lifting the finger afterwards changes nothing.
+     */
+    var onEmptyBoardLongPress: ((Float, Float) -> Unit)? = null
+    private val longPressHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val emptyBoardLongPress = Runnable {
+        if (panIsTap && panTapTarget == null) {
+            panIsTap = false
+            onEmptyBoardLongPress?.invoke(downX, downY)
+        }
+    }
+
+    /**
      * Arrange mode: only the selected image moves. A finger anywhere else pans the board (two
      * zoom it), so a board full of images can't be nudged by accident; a tap selects the image
      * under it, or clears the selection on empty board.
@@ -333,6 +346,7 @@ open class StickerViewModel :
             panTapTarget = null
             panIsTap = false
         }
+        if (!panIsTap) longPressHandler.removeCallbacks(emptyBoardLongPress)
         return handled
     }
 
@@ -370,6 +384,10 @@ open class StickerViewModel :
                     if (mustLockToPan.value == true) return false
                     panTapTarget = findHandlingSticker()
                     panIsTap = true
+                    longPressHandler.removeCallbacks(emptyBoardLongPress)
+                    if (panTapTarget == null && onEmptyBoardLongPress != null && isCropActive.value != true) {
+                        longPressHandler.postDelayed(emptyBoardLongPress, ViewConfiguration.getLongPressTimeout().toLong())
+                    }
                     return panBoard(view, event)
                 }
             }
@@ -801,7 +819,7 @@ open class StickerViewModel :
     val inkColor = MutableLiveData(0xFFC0392B.toInt())
     /** Brush size in screen pixels, at the zoom a stroke is drawn at. */
     val brushSize = MutableLiveData(12f)
-    val brushOpacity = MutableLiveData(0.85f)
+    val brushOpacity = MutableLiveData(1f)
     val streamline = MutableLiveData(0.35f)
     val drawOn = MutableLiveData(DrawOn.BOARD)
     /** Fingers draw in Draw/Erase. Turned off automatically once a stylus is seen; then fingers pan. */

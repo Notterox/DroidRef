@@ -11,7 +11,7 @@ A modified fork of [DroidRef](https://github.com/Ruin0x11/DroidRef) by Ruin0x11.
 ## Features
 
 - **Infinite board**: pan and zoom freely; images of any size stay sharp (up to 4096 px a side).
-- **Add images** by sharing from any app, picking several at once, pasting, from a link (finds the image on a web page), or with the camera.
+- **Add images** by sharing from any app, picking several at once, pasting (or hold a finger on empty board to paste there), from a link (finds the image on a web page), or with the camera.
 - **Arrange**: move, scale, rotate, flip, duplicate; straighten and reset size in one tap.
 - **Crop** with aspect presets (1:1, 4:3, 16:9, …) and rotate 90°.
 - **Draw** on the board or on an image (ink moves with it): six brushes, pressure, streamline, eraser. A stylus draws and fingers pan; finger drawing can be turned off.
