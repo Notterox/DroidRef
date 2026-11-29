@@ -44,6 +44,9 @@ open class StickerViewModel :
 
     var currentFileName: String? = null
 
+    /** The open board in the app's board library (the Boards screen); null while none is open. */
+    var boardId: String? = null
+
     /** Shown in the top bar and saved with the board. */
     var boardName: String? = null
 
@@ -269,6 +272,11 @@ open class StickerViewModel :
     protected fun onTouchDownCanvas(event: MotionEvent): Boolean {
         currentMode.value = ActionMode.CANVAS_DRAG
         calculateDown(event)
+        if (event.actionMasked == MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0 && event.pointerCount > 1) {
+            // The first finger lifted: carry on panning with the one that stays.
+            downX = event.getX(1)
+            downY = event.getY(1)
+        }
         midPoint = calculateMidPoint()
         oldDistance = StickerMath.calculateDistance(midPoint.x, midPoint.y, downX, downY)
         oldRotation = StickerMath.calculateRotation(midPoint.x, midPoint.y, downX, downY)
@@ -292,14 +300,19 @@ open class StickerViewModel :
                 updateCanvasMatrix()
             }
             ActionMode.CANVAS_ZOOM_WITH_TWO_FINGER -> {
+                if (event.pointerCount < 2) return
                 val newDistance = StickerMath.calculateDistance(event)
-                //float newRotation = StickerMath.calculateRotation(event);
                 moveMatrix.set(stickerWorldMatrix)
-                moveMatrix.postScale(
-                    newDistance / oldDistance, newDistance / oldDistance, midPoint.x,
-                    midPoint.y
-                )
-                //moveMatrix.postRotate(newRotation - oldRotation, midPoint.x, midPoint.y);
+                if (oldDistance > 0f && newDistance > 0f) {
+                    moveMatrix.postScale(
+                        newDistance / oldDistance, newDistance / oldDistance, midPoint.x,
+                        midPoint.y
+                    )
+                }
+                // Two fingers also drag the board: follow their midpoint.
+                val mx = (event.getX(0) + event.getX(1)) / 2
+                val my = (event.getY(0) + event.getY(1)) / 2
+                moveMatrix.postTranslate(mx - midPoint.x, my - midPoint.y)
                 canvasMatrix.value!!.setMatrix(moveMatrix)
                 updateCanvasMatrix()
             }
@@ -363,8 +376,53 @@ open class StickerViewModel :
         stickerOperationListener.onInvalidateView()
     }
 
+    /** Called when two fingers tap the board together (undo). */
+    var onTwoFingerTap: (() -> Unit)? = null
+    private val tapStarts = HashMap<Int, PointF>()
+    private var tapPointers = 0
+    private var tapValid = false
+
+    /**
+     * Watches for a two-finger tap: two fingers down and up again quickly, neither moving
+     * much. Returns true on the last finger's lift when that's what happened.
+     */
+    private fun isTwoFingerTap(view: StickerView, event: MotionEvent): Boolean {
+        val i = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                tapStarts.clear()
+                tapStarts[event.getPointerId(0)] = PointF(event.x, event.y)
+                tapPointers = 1
+                tapValid = event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                tapPointers = max(tapPointers, event.pointerCount)
+                tapStarts[event.getPointerId(i)] = PointF(event.getX(i), event.getY(i))
+                if (event.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) tapValid = false
+            }
+            MotionEvent.ACTION_MOVE -> if (tapValid) {
+                val slop = ViewConfiguration.get(view.context).scaledTouchSlop * 1.5f
+                for (p in 0 until event.pointerCount) {
+                    val start = tapStarts[event.getPointerId(p)] ?: continue
+                    if (hypot(event.getX(p) - start.x, event.getY(p) - start.y) > slop) tapValid = false
+                }
+            }
+            MotionEvent.ACTION_UP -> return tapValid && tapPointers == 2 &&
+                event.eventTime - event.downTime < TWO_FINGER_TAP_MS && isCropActive.value != true
+            MotionEvent.ACTION_CANCEL -> tapValid = false
+        }
+        return false
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     fun onTouchEvent(view: StickerView, event: MotionEvent): Boolean {
+        val tapped = isTwoFingerTap(view, event)
+        val handled = dispatchTouch(view, event)
+        if (tapped) onTwoFingerTap?.invoke()
+        return handled
+    }
+
+    private fun dispatchTouch(view: StickerView, event: MotionEvent): Boolean {
         if (tool.value != Tool.ARRANGE && isCropActive.value != true) {
             return handleInkTouch(view, event)
         }
@@ -391,7 +449,17 @@ open class StickerViewModel :
                     return panBoard(view, event)
                 }
             }
-            MotionEvent.ACTION_POINTER_DOWN -> {
+            MotionEvent.ACTION_POINTER_DOWN -> if (currentMode.value == ActionMode.DRAG && mustLockToPan.value != true) {
+                // Two fingers move the board, even when the first one landed on the selected
+                // image: put the image back where it was and pan/zoom instead.
+                gestureSticker?.let {
+                    it.setMatrix(Matrix(gestureStart))
+                    it.recalcFinalMatrix()
+                }
+                gestureSticker = null
+                panTapTarget = null
+                panIsTap = false
+                return handleCanvasMotion(view, event, keepSelection = true)
             }
             MotionEvent.ACTION_MOVE -> {
                 handleMoveAction(view, event)
@@ -877,7 +945,12 @@ open class StickerViewModel :
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (!inkPanning) {
-                    // A second finger means pan/zoom, not a stroke.
+                    // A second finger means pan/zoom (or a two-finger tap), not a stroke: drop
+                    // the stroke, and give back anything the first finger already erased.
+                    if (erasing) {
+                        for ((list, stroke, index) in erased.asReversed()) list.add(index.coerceAtMost(list.size), stroke)
+                        erased.clear()
+                    }
                     cancelInk()
                     inkPanning = true
                     onTouchDownCanvas(event)
@@ -1289,5 +1362,7 @@ open class StickerViewModel :
 
     companion object {
         private const val FLAG_CANCELED = 0x20 // MotionEvent.FLAG_CANCELED, API 33
+        /** Longest a two-finger tap may take, first finger down to last finger up. */
+        private const val TWO_FINGER_TAP_MS = 450L
     }
 }

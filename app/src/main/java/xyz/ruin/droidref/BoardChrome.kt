@@ -12,7 +12,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.PopupWindow
 import android.widget.TextView
 import android.widget.Toast
@@ -44,10 +43,11 @@ class BoardChrome(
     private val host: Host
 ) {
     interface Host {
-        fun newBoard()
-        fun openBoard()
-        fun save()
-        fun saveAs()
+        /** Opens the Boards screen. */
+        fun showBoards()
+        fun renameBoard()
+        /** Writes a copy of the board as a .ref file the user can keep or share. */
+        fun saveCopy()
         fun exportPureRef()
         fun exportPng()
         fun pickImages()
@@ -90,7 +90,8 @@ class BoardChrome(
     private val panels get() = listOf(panelActions, panelBrushes, panelColor)
 
     fun setup() {
-        v<View>(R.id.buttonBoards).setOnClickListener { showBoardsMenu(it) }
+        v<View>(R.id.buttonBoards).setOnClickListener { host.showBoards() }
+        vOrNull<View>(R.id.textBoardName)?.setOnClickListener { host.renameBoard() }
         v<View>(R.id.buttonActions).setOnClickListener { togglePanel(panelActions) }
         v<View>(R.id.buttonAddImage).setOnClickListener { host.pickImages() }
         vOrNull<View>(R.id.buttonFit)?.setOnClickListener { fitAll() }
@@ -124,6 +125,12 @@ class BoardChrome(
         vm.undo.canRedo.observe(owner) { v<View>(R.id.buttonRedo).isEnabled = it }
         vm.undo.revision.observe(owner) { refreshTitle() }
         vm.onEmptyBoardLongPress = { x, y -> showBoardPressMenu(x, y) }
+        vm.onTwoFingerTap = {
+            if (vm.undo.canUndo.value == true) {
+                vm.undoLast()
+                stickerView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            }
+        }
         vm.onStylusSeen = {
             Toast.makeText(activity, "Stylus found: it draws, fingers pan and zoom. Change in Actions › Prefs.", Toast.LENGTH_LONG).show()
             refreshBrushOptions()
@@ -166,10 +173,10 @@ class BoardChrome(
         name.text = boardTitle()
         val state = vOrNull<TextView>(R.id.textSaveState) ?: return
         val edited = (vm.undo.revision.value ?: 0) != savedRevision
+        // Boards save themselves a moment after each change.
         state.text = when {
-            vm.currentFileName == null && vm.stickers.value!!.isEmpty() && !vm.hasInk() -> ""
-            vm.currentFileName == null -> "·  Not saved"
             edited -> "·  Edited"
+            vm.stickers.value!!.isEmpty() && !vm.hasInk() -> ""
             else -> "·  Saved"
         }
     }
@@ -179,9 +186,9 @@ class BoardChrome(
     /** True if the board changed since it was last saved or opened. */
     fun isEdited() = (vm.undo.revision.value ?: 0) != savedRevision
 
-    /** Call after a board is saved or opened: it now has no unsaved changes. */
-    fun markSaved() {
-        savedRevision = vm.undo.revision.value ?: 0
+    /** Call after a board is saved (as of undo [revision]) or opened. */
+    fun markSaved(revision: Int = vm.undo.revision.value ?: 0) {
+        savedRevision = revision
         refresh()
     }
 
@@ -300,20 +307,6 @@ class BoardChrome(
         if (top < loc[1]) top = (loc[1] + y).toInt() + gap
         popup.showAtLocation(stickerView, Gravity.NO_GRAVITY, left, top)
         boardPressMenu = popup
-    }
-
-    private fun showBoardsMenu(anchor: View) {
-        val menu = PopupMenu(activity, anchor)
-        menu.menu.add(0, 1, 0, "New board")
-        menu.menu.add(0, 2, 1, "Open board… (.ref or PureRef .pur)")
-        menu.setOnMenuItemClickListener {
-            when (it.itemId) {
-                1 -> host.newBoard()
-                2 -> host.openBoard()
-            }
-            true
-        }
-        menu.show()
     }
 
     // ---- Selection bar -------------------------------------------------------------------------
@@ -526,8 +519,7 @@ class BoardChrome(
                 }
             }
             R.id.tabShare -> {
-                row(content, R.drawable.ic_save, "Save", "Save this board") { done(); host.save() }
-                row(content, R.drawable.ic_save, "Save as…", "Save under a new name") { done(); host.saveAs() }
+                row(content, R.drawable.ic_save, "Save a copy (.ref)", "Boards save themselves; this writes a file to Pictures/DroidRef") { done(); host.saveCopy() }
                 row(content, R.drawable.ic_export, "Export PureRef (.pur)", "Opens in PureRef 1.x and 2.x. Ink isn't included.") { done(); host.exportPureRef() }
                 row(content, R.drawable.ic_export, "Export PNG", "The whole board, with ink, as one image") { done(); host.exportPng() }
             }

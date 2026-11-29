@@ -26,6 +26,7 @@ import android.os.Parcelable
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -41,6 +42,12 @@ import com.xiaopo.flying.sticker.ink.InkRenderer
 import com.xiaopo.flying.sticker.pureref.PurFormatException
 import com.xiaopo.flying.sticker.pureref.PureRefBoards
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -56,12 +63,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stickerViewModel: StickerViewModel
     private lateinit var binding: ActivityMainBinding
     private lateinit var chrome: BoardChrome
+    private lateinit var library: BoardLibrary
+    private lateinit var boards: BoardsScreen
 
     private val host = object : BoardChrome.Host {
-        override fun newBoard() = confirmNewBoard()
-        override fun openBoard() = load()
-        override fun save() = this@MainActivity.save()
-        override fun saveAs() = this@MainActivity.saveAs()
+        override fun showBoards() = this@MainActivity.showBoards()
+        override fun renameBoard() {
+            val id = stickerViewModel.boardId ?: return
+            askRename(chrome.boardTitle()) { renameBoard(id, it) }
+        }
+        override fun saveCopy() = askName("Save a copy", SAVE_FILE_EXTENSION) { saveCopy(it) }
         override fun exportPureRef() = askName("Export PureRef board", PUREREF_EXTENSION) { exportPureRef(it) }
         override fun exportPng() = askName("Export PNG", "png") { exportPng(it) }
         override fun pickImages() = addSticker()
@@ -91,6 +102,12 @@ class MainActivity : AppCompatActivity() {
         chrome.setup()
         setupDragAndDrop()
 
+        library = BoardLibrary(this)
+        boards = BoardsScreen(this, binding.root as ViewGroup, boardsActions)
+        stickerViewModel.undo.revision.observe(this) { scheduleAutosave() }
+        // The Boards screen opens at startup, and stays open across rotation.
+        if (savedInstanceState?.getBoolean(STATE_BOARDS_SHOWN) == true || stickerViewModel.boardId == null) showBoards()
+
         handleIntent(intent)
         intent.type = null // Don't run again if rotated/etc.
     }
@@ -101,17 +118,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        // Shared images go to the open board, or the most recent one when none is open.
         when {
             intent?.action == Intent.ACTION_SEND -> {
                 if (intent.type?.startsWith("image/") == true) {
-                    handleSendImage(intent)
+                    withBoard { handleSendImage(intent) }
                 } else if (intent.type == "text/plain") {
-                    handleSendLink(intent)
+                    withBoard { handleSendLink(intent) }
                 }
             }
             intent?.action == Intent.ACTION_SEND_MULTIPLE
                     && intent.type?.startsWith("image/") == true -> {
-                handleSendMultipleImages(intent)
+                withBoard { handleSendMultipleImages(intent) }
             }
         }
     }
@@ -129,7 +147,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleSendLink(intent: Intent) {
-        // Apps often share "Some title https://…", so look for a link anywhere in the text.
+        // Apps often share "Some title https://вЂ¦", so look for a link anywhere in the text.
         val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         val url = LinkUrls.extractUrls(text).firstOrNull()
         if (url == null) {
@@ -176,38 +194,6 @@ class MainActivity : AppCompatActivity() {
         binding.progressBarHolder.visibility = if (loadsInProgress > 0) View.VISIBLE else View.GONE
     }
 
-    private fun save() {
-        if (stickerViewModel.currentFileName != null) {
-            doSave(stickerViewModel.currentFileName!!)
-        } else {
-            saveAs()
-        }
-    }
-
-    private fun saveAs() {
-        val builder = AlertDialog.Builder(this)
-        builder.setTitle("Choose File Name")
-
-        val formatter = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US)
-        val defaultFileName: String =
-            formatter.format(Calendar.getInstance().time) + "." + SAVE_FILE_EXTENSION
-
-        val input = EditText(this)
-        input.inputType = InputType.TYPE_CLASS_TEXT
-        input.setText(defaultFileName, TextView.BufferType.EDITABLE)
-        builder.setView(input)
-
-        builder.setPositiveButton(
-            "OK"
-        ) { dialog, which -> doSave(input.text.toString()) }
-        builder.setNegativeButton(
-            "Cancel"
-        ) { dialog, which -> dialog.cancel() }
-        builder.setNeutralButton("Export .pur") { _, _ -> exportPureRef(input.text.toString()) }
-
-        builder.show()
-    }
-
     private fun getSaveDirectory() =
         File(
             listOf(
@@ -217,37 +203,32 @@ class MainActivity : AppCompatActivity() {
             ).joinToString(File.separator)
         )
 
-    private fun doSave(fileName: String) {
+    /** Writes the board as a .ref file in Pictures/DroidRef; the board itself saves on its own. */
+    private fun saveCopy(name: String) {
         requestPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-
-        if (hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
-            val saveDir = getSaveDirectory()
-            val file = File(saveDir, fileName)
-            val serializer = StickerViewSerializer()
-            stickerViewModel.boardName = File(fileName).nameWithoutExtension
-            val board = serializer.snapshot(stickerViewModel)
-
-            lifecycleScope.launch {
-                showProgress(true)
-                try {
-                    withContext(Dispatchers.IO) {
-                        saveDir.mkdirs()
-                        serializer.write(board, file)
-                    }
-                    stickerViewModel.currentFileName = fileName
-                    chrome.markSaved()
-                    Toast.makeText(this@MainActivity, "Saved to $file", Toast.LENGTH_SHORT).show()
-                } catch (e: IOException) {
-                    Timber.e(e, "Error writing %s", file)
-                    Toast.makeText(this@MainActivity, "Error writing $file", Toast.LENGTH_LONG).show()
-                } finally {
-                    showProgress(false)
+        if (!hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) return
+        val saveDir = getSaveDirectory()
+        val file = File(saveDir, File(name).nameWithoutExtension + "." + SAVE_FILE_EXTENSION)
+        val board = StickerViewSerializer().snapshot(stickerViewModel).copy(name = chrome.boardTitle())
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                withContext(Dispatchers.IO) {
+                    saveDir.mkdirs()
+                    StickerViewSerializer().write(board, file)
                 }
+                Toast.makeText(this@MainActivity, "Saved a copy to $file", Toast.LENGTH_SHORT).show()
+            } catch (e: IOException) {
+                Timber.e(e, "Error writing %s", file)
+                Toast.makeText(this@MainActivity, "Error writing $file", Toast.LENGTH_LONG).show()
+            } finally {
+                showProgress(false)
             }
         }
     }
 
-    private fun load() {
+    /** Picks a .ref or .pur file to import as a new board. */
+    private fun pickBoardFile() {
         requestPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
 
         if (hasPermission(Manifest.permission.READ_EXTERNAL_STORAGE)) {
@@ -255,7 +236,7 @@ class MainActivity : AppCompatActivity() {
             intent.type = "*/*"
             intent.action = Intent.ACTION_GET_CONTENT
             startActivityForResult(
-                Intent.createChooser(intent, "Open Saved File"),
+                Intent.createChooser(intent, "Import a board"),
                 INTENT_PICK_SAVED_FILE
             )
         }
@@ -294,6 +275,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        saveBoard()
         lifecycleScope.launch {
             showProgress(true)
             try {
@@ -303,9 +285,8 @@ class MainActivity : AppCompatActivity() {
                     serializer.decode(stream.use { serializer.read(it) }, resources)
                 }
                 serializer.applyBoard(stickerViewModel, loaded)
-                stickerViewModel.currentFileName = fileName
-                stickerViewModel.isLocked.value = false
-                chrome.markSaved()
+                adoptImported(loaded.name ?: File(fileName).nameWithoutExtension)
+                Toast.makeText(this@MainActivity, "Imported ${chrome.boardTitle()}", Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -322,6 +303,7 @@ class MainActivity : AppCompatActivity() {
     private fun importPureRef(file: Uri, fileName: String) {
         val viewWidth = binding.stickerView.width
         val viewHeight = binding.stickerView.height
+        saveBoard()
         lifecycleScope.launch {
             showProgress(true)
             try {
@@ -331,11 +313,7 @@ class MainActivity : AppCompatActivity() {
                     PureRefBoards.import(bytes, resources, viewWidth, viewHeight, cacheDir)
                 }
                 StickerViewSerializer().applyBoard(stickerViewModel, imported.board)
-                // Saving writes a DroidRef board, so don't offer to overwrite the .pur.
-                stickerViewModel.currentFileName = null
-                stickerViewModel.boardName = File(fileName).nameWithoutExtension
-                stickerViewModel.isLocked.value = false
-                chrome.markSaved()
+                adoptImported(File(fileName).nameWithoutExtension)
                 Toast.makeText(this@MainActivity, importSummary(imported), Toast.LENGTH_LONG).show()
             } catch (e: CancellationException) {
                 throw e
@@ -388,29 +366,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun newBoard() {
+    /** Empties the board view; afterwards no board is open. */
+    private fun clearBoard() {
         stickerViewModel.removeAllStickers()
         stickerViewModel.resetView()
         stickerViewModel.currentFileName = null
         stickerViewModel.boardName = null
+        stickerViewModel.boardId = null
         stickerViewModel.onBoardReplaced(emptyList())
         chrome.markSaved()
     }
 
-    private fun hasUnsavedChanges() =
-        (stickerViewModel.stickers.value!!.isNotEmpty() || stickerViewModel.hasInk()) && chrome.isEdited()
+    /** Saves the open board, then starts an empty one (it's written once something is on it). */
+    private fun startNewBoard() {
+        saveBoard()
+        clearBoard()
+        stickerViewModel.boardId = library.newId()
+        stickerViewModel.boardName = library.uniqueName("Untitled board")
+        stickerViewModel.isLocked.value = false
+        chrome.markSaved()
+        rememberSavedView()
+        boards.hide()
+    }
 
-    private fun confirmNewBoard() {
-        if (!hasUnsavedChanges()) {
-            newBoard()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Start a new board?")
-            .setMessage("This board has unsaved changes.")
-            .setPositiveButton("Discard and start new") { _, _ -> newBoard() }
-            .setNegativeButton("Cancel", null)
-            .show()
+    /** The board just read from a file becomes a new board in the library, named [name]. */
+    private fun adoptImported(name: String) {
+        val vm = stickerViewModel
+        vm.currentFileName = null
+        vm.isLocked.value = false
+        vm.boardId = library.newId()
+        vm.boardName = library.uniqueName(name)
+        chrome.markSaved()
+        boards.hide()
+        saveBoard()
     }
 
     private fun confirmCropAll() {
@@ -427,6 +415,7 @@ class MainActivity : AppCompatActivity() {
             (it as? DrawableSticker)?.cropDestructively(resources)
         }
         binding.stickerView.invalidate()
+        saveBoard() // not an undo step, so autosave wouldn't notice
         Toast.makeText(this, "Cropped all images.", Toast.LENGTH_SHORT).show()
     }
 
@@ -512,19 +501,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (::chrome.isInitialized && chrome.dispatchTouch(ev)) return true
+        val boardsShown = ::boards.isInitialized && boards.isShown
+        if (!boardsShown && ::chrome.isInitialized && chrome.dispatchTouch(ev)) return true
         return super.dispatchTouchEvent(ev)
     }
 
+    /** Back on a board goes to the Boards screen; back there returns to the board, or leaves. */
     override fun onBackPressed() {
+        if (boards.isShown) {
+            if (stickerViewModel.boardId != null) boards.hide() else finish()
+            return
+        }
         if (chrome.onBack()) return
-        AlertDialog.Builder(this)
-            .setIcon(android.R.drawable.ic_dialog_alert)
-            .setTitle("Confirm")
-            .setMessage("Are you sure you want to quit?")
-            .setPositiveButton("Yes") { _, _ -> finish() }
-            .setNegativeButton("No", null)
-            .show()
+        showBoards()
     }
 
     /** Adds every image and image link on the clipboard, centred on [at] (view coordinates) if given. */
@@ -573,26 +562,15 @@ class MainActivity : AppCompatActivity() {
             ext == SAVE_FILE_EXTENSION || ext == PUREREF_EXTENSION
         }
         if (boardFile != null) {
-            confirmOpen(boardFile)
+            doLoad(boardFile) // imported as a new board; the open one is saved first
             return
         }
-        if (addFromClip(clip, PointF(event.x, event.y)) == 0) {
-            Toast.makeText(this, "Drop images, image links or board files", Toast.LENGTH_SHORT).show()
+        val at = PointF(event.x, event.y)
+        withBoard {
+            if (addFromClip(clip, at) == 0) {
+                Toast.makeText(this, "Drop images, image links or board files", Toast.LENGTH_SHORT).show()
+            }
         }
-    }
-
-    /** Opens a board file, asking first if that would lose unsaved changes. */
-    private fun confirmOpen(file: Uri) {
-        if (!hasUnsavedChanges()) {
-            doLoad(file)
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Open ${getFileNameOfUri(file)}?")
-            .setMessage("This board has unsaved changes.")
-            .setPositiveButton("Discard and open") { _, _ -> doLoad(file) }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     /** Adds the images and image links in [clip], centred on [at] if given; returns how many. */
@@ -621,7 +599,7 @@ class MainActivity : AppCompatActivity() {
     private fun askForLink() {
         val input = EditText(this).apply {
             inputType = InputType.TYPE_TEXT_VARIATION_URI
-            hint = "https://…"
+            hint = "https://вЂ¦"
             val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
             clip?.getItemAt(0)?.text?.toString()?.let { LinkUrls.extractUrls(it).firstOrNull() }?.let { setText(it) }
         }
@@ -669,33 +647,62 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** What's on the board, in world coordinates, with a small margin; null if it's empty. */
+    private fun boardBounds(withInk: Boolean): RectF? {
+        val vm = stickerViewModel
+        val bounds = StickerFit.bounds(vm.stickers.value!!) ?: RectF()
+        if (withInk) vm.boardInk.forEach { if (bounds.isEmpty) bounds.set(it.bounds) else bounds.union(it.bounds) }
+        if (bounds.isEmpty) return null
+        val margin = maxOf(bounds.width(), bounds.height()) * 0.03f
+        bounds.inset(-margin, -margin)
+        return bounds
+    }
+
+    /** Draws the board onto [canvas] through [toImage] (world to image); [sharp] decodes full-size images. */
+    private fun drawBoard(canvas: Canvas, toImage: Matrix, withInk: Boolean, sharp: Boolean) {
+        val vm = stickerViewModel
+        canvas.drawColor(ContextCompat.getColor(this, R.color.board))
+        for (s in vm.stickers.value!!) {
+            val saved = Matrix(s.canvasMatrix)
+            s.setCanvasMatrix(toImage)
+            if (sharp && s is DrawableSticker) s.drawSharp(canvas) else s.draw(canvas)
+            if (withInk) InkRenderer.draw(canvas, s.ink, s.finalMatrix, s.croppedBounds)
+            s.setCanvasMatrix(saved)
+        }
+        if (withInk) InkRenderer.draw(canvas, vm.boardInk, toImage)
+    }
+
+    /** A 4:3 picture of the whole board for the Boards screen; null if the board is empty. */
+    private fun renderThumbnail(): Bitmap? {
+        val withInk = stickerViewModel.showInk.value == true
+        val bounds = boardBounds(withInk) ?: return null
+        val w = THUMB_WIDTH
+        val h = THUMB_WIDTH * 3 / 4
+        val scale = minOf(w / bounds.width(), h / bounds.height())
+        val toImage = Matrix().apply {
+            setTranslate(-bounds.left, -bounds.top)
+            postScale(scale, scale)
+            postTranslate((w - bounds.width() * scale) / 2, (h - bounds.height() * scale) / 2)
+        }
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        drawBoard(Canvas(bmp), toImage, withInk, sharp = false)
+        return bmp
+    }
+
     /** Renders the whole board, with ink, into one PNG (longest side up to 4096 px). */
     private fun exportPng(name: String) {
         requestPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         if (!hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)) return
-        val vm = stickerViewModel
-        val stickers = vm.stickers.value!!
-        val bounds = StickerFit.bounds(stickers) ?: RectF()
-        if (vm.showInk.value == true) vm.boardInk.forEach { if (bounds.isEmpty) bounds.set(it.bounds) else bounds.union(it.bounds) }
-        if (bounds.isEmpty) {
+        val withInk = stickerViewModel.showInk.value == true
+        val bounds = boardBounds(withInk)
+        if (bounds == null) {
             Toast.makeText(this, "The board is empty", Toast.LENGTH_SHORT).show()
             return
         }
-        val margin = maxOf(bounds.width(), bounds.height()) * 0.03f
-        bounds.inset(-margin, -margin)
         val scale = minOf(4096f / maxOf(bounds.width(), bounds.height()), 4f)
         val bmp = Bitmap.createBitmap(maxOf(1, (bounds.width() * scale).toInt()), maxOf(1, (bounds.height() * scale).toInt()), Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bmp)
-        canvas.drawColor(ContextCompat.getColor(this, R.color.board))
         val toImage = Matrix().apply { setTranslate(-bounds.left, -bounds.top); postScale(scale, scale) }
-        for (s in stickers) {
-            val saved = Matrix(s.canvasMatrix)
-            s.setCanvasMatrix(toImage)
-            if (s is DrawableSticker) s.drawSharp(canvas) else s.draw(canvas)
-            if (vm.showInk.value == true) InkRenderer.draw(canvas, s.ink, s.finalMatrix, s.croppedBounds)
-            s.setCanvasMatrix(saved)
-        }
-        if (vm.showInk.value == true) InkRenderer.draw(canvas, vm.boardInk, toImage)
+        drawBoard(Canvas(bmp), toImage, withInk, sharp = true)
 
         val file = File(getSaveDirectory(), File(name).nameWithoutExtension + ".png")
         lifecycleScope.launch {
@@ -705,7 +712,7 @@ class MainActivity : AppCompatActivity() {
                     file.parentFile?.mkdirs()
                     file.outputStream().buffered().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 }
-                Toast.makeText(this@MainActivity, "Exported ${bmp.width}×${bmp.height} PNG to $file", Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, "Exported ${bmp.width}Г—${bmp.height} PNG to $file", Toast.LENGTH_LONG).show()
             } catch (e: Exception) {
                 Timber.e(e, "Error exporting %s", file)
                 Toast.makeText(this@MainActivity, "Couldn't export: ${describe(e)}", Toast.LENGTH_LONG).show()
@@ -714,6 +721,210 @@ class MainActivity : AppCompatActivity() {
                 showProgress(false)
             }
         }
+    }
+
+    // ---- Board library and autosave -------------------------------------------------------------
+
+    private val boardsActions = object : BoardsScreen.Actions {
+        override fun open(id: String) = openLibraryBoard(id)
+        override fun newBoard() = startNewBoard()
+        override fun importBoard() = pickBoardFile()
+        override fun rename(entry: BoardLibrary.Entry) = askRename(entry.name) { renameBoard(entry.id, it) }
+        override fun duplicate(entry: BoardLibrary.Entry) = duplicateBoard(entry)
+        override fun delete(entry: BoardLibrary.Entry) = confirmDelete(entry)
+        override fun thumbFile(id: String) = library.thumbFile(id)
+        override fun currentId() = stickerViewModel.boardId
+    }
+
+    private var autosaveJob: Job? = null
+    private var opening = false
+    /** The view (pan/zoom) as last saved, so leaving the app saves a moved view too. */
+    private val savedView = Matrix()
+
+    private fun rememberSavedView() = savedView.set(stickerViewModel.canvasMatrix.value!!.getMatrix())
+
+    /** Saves the open board, then shows every board. */
+    private fun showBoards() {
+        chrome.closePanels()
+        saveBoard()
+        boards.show()
+        refreshBoards()
+    }
+
+    private fun refreshBoards() {
+        lifecycleScope.launch {
+            // Behind the lock, so a save that's under way shows up in the list.
+            val list = withContext(Dispatchers.IO) { saveLock.withLock { library.list() } }
+            boards.setEntries(list)
+        }
+    }
+
+    /** Each change is saved a moment later, so a burst of strokes is written once. */
+    private fun scheduleAutosave() {
+        if (stickerViewModel.boardId == null || !chrome.isEdited()) return
+        autosaveJob?.cancel()
+        autosaveJob = lifecycleScope.launch {
+            delay(AUTOSAVE_DELAY_MS)
+            if (chrome.isEdited()) saveBoard()
+        }
+    }
+
+    /**
+     * Saves the open board to the library now: the board is captured here, on the main thread,
+     * and written in the background. A new board isn't written until something is on it.
+     */
+    private fun saveBoard() {
+        autosaveJob?.cancel()
+        autosaveJob = null
+        val vm = stickerViewModel
+        val id = vm.boardId ?: return
+        val stickers = vm.stickers.value!!
+        if (stickers.isEmpty() && !vm.hasInk() && !library.boardFile(id).exists()) return
+        val name = chrome.boardTitle()
+        val revision = vm.undo.revision.value ?: 0
+        val board = StickerViewSerializer().snapshot(vm).copy(name = name)
+        val thumb = renderThumbnail()
+        val images = stickers.size
+        chrome.markSaved(revision)
+        rememberSavedView()
+        val app = applicationContext
+        saveScope.launch {
+            saveLock.withLock {
+                try {
+                    library.save(id, name, board, images, thumb)
+                    Timber.i("Saved board %s (%s)", id, name)
+                } catch (e: Exception) {
+                    Timber.e(e, "Couldn't save board %s", id)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(app, "Couldn't save $name: ${describe(e)}", Toast.LENGTH_LONG).show()
+                    }
+                } finally {
+                    thumb?.recycle()
+                }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Leaving the app (or turning the screen off): save whatever is pending.
+        if (stickerViewModel.boardId != null &&
+            (chrome.isEdited() || savedView != stickerViewModel.canvasMatrix.value!!.getMatrix())
+        ) saveBoard()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_BOARDS_SHOWN, boards.isShown)
+    }
+
+    /** Opens board [id] from the library, saving the open one first; then runs [then]. */
+    private fun openLibraryBoard(id: String, then: (() -> Unit)? = null) {
+        if (id == stickerViewModel.boardId) {
+            boards.hide()
+            then?.invoke()
+            return
+        }
+        if (opening) return
+        opening = true
+        saveBoard()
+        lifecycleScope.launch {
+            showProgress(true)
+            try {
+                val serializer = StickerViewSerializer()
+                val (entry, loaded) = withContext(Dispatchers.IO) {
+                    saveLock.withLock {
+                        val entry = library.get(id) ?: throw IOException("The board is missing")
+                        entry to serializer.decode(library.boardFile(id).inputStream().buffered().use { serializer.read(it) }, resources)
+                    }
+                }
+                serializer.applyBoard(stickerViewModel, loaded)
+                stickerViewModel.boardId = id
+                stickerViewModel.boardName = entry.name
+                stickerViewModel.currentFileName = null
+                stickerViewModel.isLocked.value = false
+                chrome.markSaved()
+                rememberSavedView()
+                boards.hide()
+                then?.invoke()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.e(e, "Error opening board %s", id)
+                Toast.makeText(this@MainActivity, "Couldn't open the board: ${describe(e)}", Toast.LENGTH_LONG).show()
+            } finally {
+                opening = false
+                showProgress(false)
+            }
+        }
+    }
+
+    /** Runs [action] on a board: the open one, else the most recent, else a new one. */
+    private fun withBoard(action: () -> Unit) {
+        if (stickerViewModel.boardId != null) {
+            boards.hide()
+            action()
+            return
+        }
+        val recent = library.list().firstOrNull()
+        if (recent != null) {
+            openLibraryBoard(recent.id, action)
+        } else {
+            startNewBoard()
+            action()
+        }
+    }
+
+    private fun askRename(current: String, then: (String) -> Unit) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setText(current)
+            setSelectAllOnFocus(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename board")
+            .setView(input)
+            .setPositiveButton("Rename") { _, _ -> input.text.toString().trim().takeIf { it.isNotEmpty() }?.let(then) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun renameBoard(id: String, name: String) {
+        if (id == stickerViewModel.boardId) {
+            stickerViewModel.boardName = name
+            chrome.refresh()
+        }
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { saveLock.withLock { library.rename(id, name) } }
+            if (boards.isShown) refreshBoards()
+        }
+    }
+
+    private fun duplicateBoard(entry: BoardLibrary.Entry) {
+        if (entry.id == stickerViewModel.boardId) saveBoard()
+        lifecycleScope.launch {
+            val copy = withContext(Dispatchers.IO) { saveLock.withLock { runCatching { library.duplicate(entry.id) }.getOrNull() } }
+            if (copy == null) Toast.makeText(this@MainActivity, "Couldn't duplicate ${entry.name}", Toast.LENGTH_LONG).show()
+            refreshBoards()
+        }
+    }
+
+    private fun confirmDelete(entry: BoardLibrary.Entry) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete ${entry.name}?")
+            .setMessage("The board and its images are removed from this device. This can't be undone.")
+            .setPositiveButton("Delete") { _, _ ->
+                if (entry.id == stickerViewModel.boardId) {
+                    autosaveJob?.cancel()
+                    clearBoard()
+                }
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { saveLock.withLock { library.delete(entry.id) } }
+                    refreshBoards()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun hasPermission(permission: String) =
@@ -785,5 +996,13 @@ class MainActivity : AppCompatActivity() {
         const val INTENT_PICK_IMAGE = 1
         const val INTENT_PICK_SAVED_FILE = 2
         const val INTENT_TAKE_PHOTO = 3
+
+        private const val STATE_BOARDS_SHOWN = "boardsShown"
+        private const val AUTOSAVE_DELAY_MS = 1500L
+        private const val THUMB_WIDTH = 480
+
+        /** Saves outlive the activity (a save started in onStop must finish), one at a time. */
+        private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val saveLock = Mutex()
     }
 }
